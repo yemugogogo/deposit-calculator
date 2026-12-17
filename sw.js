@@ -4,6 +4,7 @@ const ASSETS = [
   './index.html',
   './styles.css',
   './calculator.js',
+  './banks.js',
   './crypto-vault.js',
   './reminders.js',
   './manifest.json',

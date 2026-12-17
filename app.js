@@ -15,6 +15,11 @@ import {
   getMaturityReminders,
   generateMaturityICS,
 } from './reminders.js';
+import {
+  TAIWAN_BANKS,
+  filterBanks,
+  findBankByCode,
+} from './banks.js';
 
 const STORAGE_PLAIN_KEY = 'twd_fixed_deposits_v1';
 const STORAGE_VAULT_KEY = 'twd_fixed_deposits_vault_v1';
@@ -27,12 +32,12 @@ const TYPE_LABELS = {
 };
 
 const SAMPLE_DEPOSITS = [
-  { id: 's1', name: '台銀 1年期整存整付 #1', principal: 300000, annualRate: 1.70, termMonths: 12, type: 'compound_maturity', startDate: '2026-01-15' },
-  { id: 's2', name: '台銀 1年期整存整付 #2', principal: 200000, annualRate: 1.70, termMonths: 12, type: 'compound_maturity', startDate: '2026-09-10' },
-  { id: 's3', name: '郵局 6個月定期（快到期）', principal: 150000, annualRate: 1.415, termMonths: 6, type: 'compound_maturity', startDate: '2026-06-22' },
-  { id: 's4', name: '中信 存本取息（月領息）', principal: 600000, annualRate: 1.65, termMonths: 12, type: 'monthly_interest', startDate: '2026-05-05' },
-  { id: 's5', name: '將來銀行 優利定存', principal: 120000, annualRate: 1.85, termMonths: 12, type: 'compound_maturity', startDate: '2026-10-01' },
-  { id: 's6', name: '玉山 零存整付儲蓄', principal: 15000, annualRate: 1.68, termMonths: 12, type: 'installment', startDate: '2026-03-01' },
+  { id: 's1', bankCode: '004', name: '台銀 1年期整存整付 #1', principal: 300000, annualRate: 1.70, termMonths: 12, type: 'compound_maturity', startDate: '2026-01-15' },
+  { id: 's2', bankCode: '004', name: '台銀 1年期整存整付 #2', principal: 200000, annualRate: 1.70, termMonths: 12, type: 'compound_maturity', startDate: '2026-09-10' },
+  { id: 's3', bankCode: '700', name: '郵局 6個月定期（快到期）', principal: 150000, annualRate: 1.415, termMonths: 6, type: 'compound_maturity', startDate: '2026-06-22' },
+  { id: 's4', bankCode: '822', name: '中信 存本取息（月領息）', principal: 600000, annualRate: 1.65, termMonths: 12, type: 'monthly_interest', startDate: '2026-05-05' },
+  { id: 's5', bankCode: '823', name: '將來銀行 優利定存', principal: 120000, annualRate: 1.85, termMonths: 12, type: 'compound_maturity', startDate: '2026-10-01' },
+  { id: 's6', bankCode: '808', name: '玉山 零存整付儲蓄', principal: 15000, annualRate: 1.68, termMonths: 12, type: 'installment', startDate: '2026-03-01' },
 ];
 
 let deposits = [];
@@ -447,9 +452,40 @@ function triggerBrowserNotifications() {
   });
 }
 
+function renderBankOptions(keyword = '', preferCode = '') {
+  const select = document.getElementById('inp-bank');
+  const countEl = document.getElementById('bank-filter-count');
+  const currentVal = preferCode || select.value;
+  const matched = filterBanks(keyword);
+
+  countEl.textContent = `顯示 ${matched.length} / ${TAIWAN_BANKS.length} 家銀行`;
+
+  if (matched.length === 0) {
+    select.innerHTML = '<option value="">查無符合的銀行，請調整關鍵字</option>';
+    return;
+  }
+
+  select.innerHTML = matched
+    .map(
+      (b) =>
+        `<option value="${b.code}">${b.code} ${escapeHTML(b.name)}${
+          b.shortName && b.shortName !== b.name ? ` (${escapeHTML(b.shortName)})` : ''
+        }</option>`
+    )
+    .join('');
+
+  if (currentVal && matched.some((b) => b.code === currentVal)) {
+    select.value = currentVal;
+  } else {
+    select.value = matched[0].code;
+  }
+}
+
 function resetForm() {
   document.getElementById('edit-id').value = '';
   document.getElementById('deposit-form').reset();
+  document.getElementById('inp-bank-filter').value = '';
+  renderBankOptions('', '004');
   document.getElementById('inp-principal').value = 100000;
   document.getElementById('inp-rate').value = 1.70;
   document.getElementById('inp-term').value = 12;
@@ -476,6 +512,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('inp-start').value = today;
   document.getElementById('inp-query-month').value = today.slice(0, 7);
   document.getElementById('inp-withdraw-date').value = today;
+  renderBankOptions('', '004');
 
   loadInitialState();
   updateSinglePreview();
@@ -530,6 +567,11 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
+  // Bank keyword filter
+  document.getElementById('inp-bank-filter').addEventListener('input', (e) => {
+    renderBankOptions(e.target.value);
+  });
+
   // Form events
   ['inp-principal', 'inp-rate', 'inp-type', 'inp-start', 'inp-term'].forEach((id) => {
     document.getElementById(id).addEventListener('input', updateSinglePreview);
@@ -548,14 +590,28 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('deposit-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const editId = document.getElementById('edit-id').value;
+    const bankCode = document.getElementById('inp-bank').value;
+    const bank = findBankByCode(bankCode);
+    const termMonths = Number(document.getElementById('inp-term').value);
+    const type = document.getElementById('inp-type').value;
+    const rawName = document.getElementById('inp-name').value.trim();
+
+    let displayName = rawName;
+    if (!displayName && bank) {
+      displayName = `${bank.shortName} ${termMonths}個月${TYPE_LABELS[type]}`;
+    } else if (bank && !displayName.includes(bank.shortName) && !displayName.includes(bank.name)) {
+      displayName = `${bank.shortName} - ${displayName}`;
+    }
+
     const item = {
       id: editId || 'dep_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      name: document.getElementById('inp-name').value.trim(),
+      bankCode: bank ? bank.code : '',
+      name: displayName || '未命名定存',
       principal: Number(document.getElementById('inp-principal').value),
       annualRate: Number(document.getElementById('inp-rate').value),
-      type: document.getElementById('inp-type').value,
+      type,
       startDate: document.getElementById('inp-start').value,
-      termMonths: Number(document.getElementById('inp-term').value),
+      termMonths,
     };
     if (editId) {
       deposits = deposits.map((d) => (d.id === editId ? item : d));
@@ -576,6 +632,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const target = deposits.find((d) => d.id === id);
       if (!target) return;
       document.getElementById('edit-id').value = target.id;
+      document.getElementById('inp-bank-filter').value = '';
+      renderBankOptions('', target.bankCode || '004');
       document.getElementById('inp-name').value = target.name;
       document.getElementById('inp-principal').value = target.principal;
       document.getElementById('inp-rate').value = target.annualRate;

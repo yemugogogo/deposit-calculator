@@ -105,8 +105,17 @@
           <input type="hidden" id="edit-id" value="" />
 
           <div class="form-group">
-            <label for="inp-name" class="form-label">定存名稱 / 銀行備註</label>
-            <input id="inp-name" type="text" class="form-control" placeholder="例如：台銀 1 年期 #1" required />
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+              <label for="inp-bank-filter" class="form-label" style="margin: 0;">銀行選擇（支援代碼 / 關鍵字篩選）</label>
+              <span id="bank-filter-count" class="text-muted" style="font-size: 0.72rem;"></span>
+            </div>
+            <input id="inp-bank-filter" type="search" class="form-control" placeholder="輸入代碼或關鍵字（例：004、台銀、LINE、郵局）" style="margin-bottom: 6px;" />
+            <select id="inp-bank" class="form-control" required></select>
+          </div>
+
+          <div class="form-group">
+            <label for="inp-name" class="form-label">定存專案 / 備註（選填，留空將自動帶入銀行與天期）</label>
+            <input id="inp-name" type="text" class="form-control" placeholder="例如：1 年期優利定存 #1" />
           </div>
 
           <div class="grid-2">

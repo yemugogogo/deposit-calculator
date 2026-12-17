@@ -17,6 +17,10 @@ import {
   getMaturityReminders,
   generateMaturityICS,
 } from './reminders.js';
+import {
+  TAIWAN_BANKS,
+  filterBanks,
+} from './banks.js';
 
 test('整存整付：月複利與到期領息計算正確', () => {
   const dep = {
@@ -201,4 +205,24 @@ test('到期提醒與 .ics 行事曆匯出', () => {
   assert.ok(ics.includes('DTSTART;VALUE=DATE:20261222'));
   assert.ok(ics.includes('TRIGGER:-P7D'));
   assert.ok(ics.includes('TRIGGER:-P1D'));
+});
+
+test('台灣銀行清單不含合作社，且支援代碼、簡稱與台/臺關鍵字篩選', () => {
+  assert.equal(TAIWAN_BANKS.length, 40);
+  assert.ok(!TAIWAN_BANKS.some((b) => b.name.includes('信用合作社')));
+
+  const byCode = filterBanks('004');
+  assert.equal(byCode.length, 1);
+  assert.equal(byCode[0].name, '臺灣銀行');
+
+  const byAlias = filterBanks('台銀');
+  assert.ok(byAlias.some((b) => b.code === '004'));
+
+  const byLine = filterBanks('line');
+  assert.equal(byLine.length, 1);
+  assert.equal(byLine[0].code, '824');
+
+  const byPost = filterBanks('郵局');
+  assert.equal(byPost.length, 1);
+  assert.equal(byPost[0].code, '700');
 });
