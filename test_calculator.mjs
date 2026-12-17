@@ -6,6 +6,7 @@ import {
   getMonthlyInterestReport,
   evaluateEarlyWithdrawal,
   findOptimalWithdrawals,
+  resolveDepositDates,
 } from './calculator.js';
 import {
   encryptVaultData,
@@ -225,4 +226,36 @@ test('台灣銀行清單不含合作社，且支援代碼、簡稱與台/臺關�
   const byPost = filterBanks('郵局');
   assert.equal(byPost.length, 1);
   assert.equal(byPost[0].code, '700');
+});
+
+test('到息日（到期日）模式：可由到息日與存期反推起息日（含月底對齊）', () => {
+  const r1 = resolveDepositDates({
+    dateMode: 'maturity',
+    maturityDate: '2027-12-31',
+    termMonths: 12,
+  });
+  assert.equal(r1.startDateStr, '2026-12-31');
+  assert.equal(r1.maturityDateStr, '2027-12-31');
+
+  // 2027-03-31 往前推 1 個月應對齊 2 月底 2027-02-28
+  const r2 = resolveDepositDates({
+    dateMode: 'maturity',
+    maturityDate: '2027-03-31',
+    termMonths: 1,
+  });
+  assert.equal(r2.startDateStr, '2027-02-28');
+
+  const summary = calculateDepositSummary({
+    id: 'm_mode',
+    name: '到息日測試',
+    principal: 100000,
+    annualRate: 1.7,
+    termMonths: 12,
+    type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+    dateMode: 'maturity',
+    maturityDate: '2027-12-31',
+  });
+  assert.equal(summary.startDate, '2026-12-31');
+  assert.equal(summary.maturityDate, '2027-12-31');
+  assert.equal(summary.totalInterest, 1713);
 });

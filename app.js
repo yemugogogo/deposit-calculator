@@ -4,6 +4,7 @@ import {
   getMultiMonthProjection,
   evaluateEarlyWithdrawal,
   findOptimalWithdrawals,
+  resolveDepositDates,
 } from './calculator.js';
 import {
   encryptVaultData,
@@ -115,10 +116,20 @@ function updateSinglePreview() {
   const annualRate = Number(document.getElementById('inp-rate').value) || 0;
   const termMonths = Math.max(1, Number(document.getElementById('inp-term').value) || 1);
   const type = document.getElementById('inp-type').value;
-  const startDate = document.getElementById('inp-start').value;
-  if (!startDate) return;
+  const dateMode = document.getElementById('inp-date-mode').value || 'start';
+  const dateVal = document.getElementById('inp-date').value;
+  if (!dateVal) return;
 
-  const summary = calculateDepositSummary({ principal, annualRate, termMonths, type, startDate });
+  const summary = calculateDepositSummary({
+    principal,
+    annualRate,
+    termMonths,
+    type,
+    dateMode,
+    startDate: dateMode === 'start' ? dateVal : undefined,
+    maturityDate: dateMode === 'maturity' ? dateVal : undefined,
+  });
+  document.getElementById('prev-start').textContent = summary.startDate;
   document.getElementById('prev-maturity').textContent = summary.maturityDate;
   document.getElementById('prev-interest').textContent = fmtTWD(summary.totalInterest);
   document.getElementById('prev-total').textContent = fmtTWD(summary.maturityTotal);
@@ -481,6 +492,28 @@ function renderBankOptions(keyword = '', preferCode = '') {
   }
 }
 
+function setDateMode(mode, convertCurrent = true) {
+  const prevMode = document.getElementById('inp-date-mode').value || 'start';
+  const dateInput = document.getElementById('inp-date');
+  const termMonths = Math.max(1, Number(document.getElementById('inp-term').value) || 1);
+
+  if (convertCurrent && prevMode !== mode && dateInput.value) {
+    const resolved = resolveDepositDates({
+      dateMode: prevMode,
+      startDate: prevMode === 'start' ? dateInput.value : undefined,
+      maturityDate: prevMode === 'maturity' ? dateInput.value : undefined,
+      termMonths,
+    });
+    dateInput.value = mode === 'maturity' ? resolved.maturityDateStr : resolved.startDateStr;
+  }
+
+  document.getElementById('inp-date-mode').value = mode;
+  document.getElementById('lbl-date').textContent = mode === 'maturity' ? '到息日（到期日）' : '起息日';
+  document.getElementById('btn-mode-start').classList.toggle('badge-primary', mode === 'start');
+  document.getElementById('btn-mode-maturity').classList.toggle('badge-primary', mode === 'maturity');
+  updateSinglePreview();
+}
+
 function resetForm() {
   document.getElementById('edit-id').value = '';
   document.getElementById('deposit-form').reset();
@@ -489,7 +522,8 @@ function resetForm() {
   document.getElementById('inp-principal').value = 100000;
   document.getElementById('inp-rate').value = 1.70;
   document.getElementById('inp-term').value = 12;
-  document.getElementById('inp-start').value = getTodayStr();
+  setDateMode('start', false);
+  document.getElementById('inp-date').value = getTodayStr();
   document.getElementById('form-title').textContent = '新增台幣定存';
   document.getElementById('btn-submit-deposit').textContent = '加入定存清單';
   document.getElementById('btn-cancel-edit').classList.add('hidden');
@@ -509,7 +543,7 @@ function refreshAll() {
 // Bootstrap
 document.addEventListener('DOMContentLoaded', () => {
   const today = getTodayStr();
-  document.getElementById('inp-start').value = today;
+  document.getElementById('inp-date').value = today;
   document.getElementById('inp-query-month').value = today.slice(0, 7);
   document.getElementById('inp-withdraw-date').value = today;
   renderBankOptions('', '004');
@@ -567,13 +601,18 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
+  // Date Mode toggle
+  document.querySelectorAll('.date-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setDateMode(btn.dataset.mode, true));
+  });
+
   // Bank keyword filter
   document.getElementById('inp-bank-filter').addEventListener('input', (e) => {
     renderBankOptions(e.target.value);
   });
 
   // Form events
-  ['inp-principal', 'inp-rate', 'inp-type', 'inp-start', 'inp-term'].forEach((id) => {
+  ['inp-principal', 'inp-rate', 'inp-type', 'inp-date', 'inp-term'].forEach((id) => {
     document.getElementById(id).addEventListener('input', updateSinglePreview);
   });
 
@@ -595,6 +634,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const termMonths = Number(document.getElementById('inp-term').value);
     const type = document.getElementById('inp-type').value;
     const rawName = document.getElementById('inp-name').value.trim();
+    const dateMode = document.getElementById('inp-date-mode').value || 'start';
+    const dateVal = document.getElementById('inp-date').value;
+    const resolved = resolveDepositDates({
+      dateMode,
+      startDate: dateMode === 'start' ? dateVal : undefined,
+      maturityDate: dateMode === 'maturity' ? dateVal : undefined,
+      termMonths,
+    });
 
     let displayName = rawName;
     if (!displayName && bank) {
@@ -610,7 +657,9 @@ document.addEventListener('DOMContentLoaded', () => {
       principal: Number(document.getElementById('inp-principal').value),
       annualRate: Number(document.getElementById('inp-rate').value),
       type,
-      startDate: document.getElementById('inp-start').value,
+      dateMode,
+      startDate: resolved.startDateStr,
+      maturityDate: resolved.maturityDateStr,
       termMonths,
     };
     if (editId) {
@@ -638,8 +687,11 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('inp-principal').value = target.principal;
       document.getElementById('inp-rate').value = target.annualRate;
       document.getElementById('inp-type').value = target.type;
-      document.getElementById('inp-start').value = target.startDate;
       document.getElementById('inp-term').value = target.termMonths;
+      const mode = target.dateMode === 'maturity' ? 'maturity' : 'start';
+      setDateMode(mode, false);
+      const summary = calculateDepositSummary(target);
+      document.getElementById('inp-date').value = mode === 'maturity' ? summary.maturityDate : summary.startDate;
       document.getElementById('form-title').textContent = '編輯定存';
       document.getElementById('btn-submit-deposit').textContent = '儲存變更';
       document.getElementById('btn-cancel-edit').classList.remove('hidden');

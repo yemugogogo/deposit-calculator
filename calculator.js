@@ -91,6 +91,33 @@ export function diffFullMonthsUTC(start, end) {
 }
 
 /**
+ * 依輸入模式（起息日或到息日）雙向推算起息日與到息日（到期日）
+ */
+export function resolveDepositDates({ dateMode = 'start', startDate, maturityDate, termMonths }) {
+  const months = Math.max(1, Math.floor(Number(termMonths) || 1));
+  if ((dateMode === 'maturity' || (!startDate && maturityDate)) && maturityDate) {
+    const mDate = parseDateUTC(maturityDate);
+    const sDate = addMonthsUTC(mDate, -months);
+    return {
+      dateMode: 'maturity',
+      startDate: sDate,
+      maturityDate: mDate,
+      startDateStr: formatDateUTC(sDate),
+      maturityDateStr: formatDateUTC(mDate),
+    };
+  }
+  const sDate = parseDateUTC(startDate);
+  const mDate = addMonthsUTC(sDate, months);
+  return {
+    dateMode: 'start',
+    startDate: sDate,
+    maturityDate: mDate,
+    startDateStr: formatDateUTC(sDate),
+    maturityDateStr: formatDateUTC(mDate),
+  };
+}
+
+/**
  * 計算單筆定存的到期資訊與每月入帳現金流
  */
 export function calculateDepositSummary(deposit) {
@@ -98,8 +125,12 @@ export function calculateDepositSummary(deposit) {
   const annualRate = Number(deposit.annualRate) || 0;
   const termMonths = Math.max(1, Math.floor(Number(deposit.termMonths) || 1));
   const type = deposit.type || DEPOSIT_TYPES.COMPOUND_MATURITY;
-  const startDate = parseDateUTC(deposit.startDate);
-  const maturityDate = addMonthsUTC(startDate, termMonths);
+  const { startDate, maturityDate } = resolveDepositDates({
+    dateMode: deposit.dateMode,
+    startDate: deposit.startDate,
+    maturityDate: deposit.maturityDate,
+    termMonths,
+  });
 
   const monthlyRate = annualRate / 100 / 12;
   const schedule = []; // { period, payDate, yearMonth, interest, principalReturned, totalPayout }
