@@ -1,0 +1,17 @@
+{
+  "name": "台幣定存利率與解約試算",
+  "short_name": "台幣定存試算",
+  "description": "零知識端對端加密的台幣定存利率計算、某月領息查詢、到期提醒與解定存最適配組合工具",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#1d4ed8",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

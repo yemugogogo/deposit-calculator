@@ -1,0 +1,741 @@
+import {
+  calculateDepositSummary,
+  getMonthlyInterestReport,
+  getMultiMonthProjection,
+  evaluateEarlyWithdrawal,
+  findOptimalWithdrawals,
+} from './calculator.js';
+import {
+  encryptVaultData,
+  decryptVaultData,
+  exportSyncToken,
+  importSyncToken,
+} from './crypto-vault.js';
+import {
+  getMaturityReminders,
+  generateMaturityICS,
+} from './reminders.js';
+
+const STORAGE_PLAIN_KEY = 'twd_fixed_deposits_v1';
+const STORAGE_VAULT_KEY = 'twd_fixed_deposits_vault_v1';
+const STORAGE_ALERT_DAYS_KEY = 'twd_alert_days_v1';
+
+const TYPE_LABELS = {
+  compound_maturity: '整存整付',
+  monthly_interest: '存本取息',
+  installment: '零存整付',
+};
+
+const SAMPLE_DEPOSITS = [
+  { id: 's1', name: '台銀 1年期整存整付 #1', principal: 300000, annualRate: 1.70, termMonths: 12, type: 'compound_maturity', startDate: '2026-01-15' },
+  { id: 's2', name: '台銀 1年期整存整付 #2', principal: 200000, annualRate: 1.70, termMonths: 12, type: 'compound_maturity', startDate: '2026-09-10' },
+  { id: 's3', name: '郵局 6個月定期（快到期）', principal: 150000, annualRate: 1.415, termMonths: 6, type: 'compound_maturity', startDate: '2026-06-22' },
+  { id: 's4', name: '中信 存本取息（月領息）', principal: 600000, annualRate: 1.65, termMonths: 12, type: 'monthly_interest', startDate: '2026-05-05' },
+  { id: 's5', name: '將來銀行 優利定存', principal: 120000, annualRate: 1.85, termMonths: 12, type: 'compound_maturity', startDate: '2026-10-01' },
+  { id: 's6', name: '玉山 零存整付儲蓄', principal: 15000, annualRate: 1.68, termMonths: 12, type: 'installment', startDate: '2026-03-01' },
+];
+
+let deposits = [];
+let activeTab = 'manage';
+let activePassphrase = null; // 若非 null，表示本機已啟用 AES-256-GCM 加密儲存
+let alertDays = 14;
+
+const fmtTWD = (n) => `NT$ ${Math.round(n).toLocaleString('zh-TW')}`;
+const escapeHTML = (str) =>
+  String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function getTodayStr() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+async function saveDeposits() {
+  if (activePassphrase) {
+    const vault = await encryptVaultData(deposits, activePassphrase);
+    localStorage.setItem(STORAGE_VAULT_KEY, JSON.stringify(vault));
+    localStorage.removeItem(STORAGE_PLAIN_KEY);
+  } else {
+    localStorage.setItem(STORAGE_PLAIN_KEY, JSON.stringify(deposits));
+    localStorage.removeItem(STORAGE_VAULT_KEY);
+  }
+  updateVaultStatusUI();
+}
+
+function loadInitialState() {
+  const savedDays = Number(localStorage.getItem(STORAGE_ALERT_DAYS_KEY));
+  if (savedDays > 0) {
+    alertDays = savedDays;
+    document.getElementById('inp-alert-days').value = String(savedDays);
+  }
+
+  const vaultRaw = localStorage.getItem(STORAGE_VAULT_KEY);
+  if (vaultRaw) {
+    // 已啟用加密鎖，顯示解鎖畫面
+    document.getElementById('lock-overlay').classList.remove('hidden');
+    document.getElementById('btn-lock-now').classList.remove('hidden');
+    return;
+  }
+
+  const plainRaw = localStorage.getItem(STORAGE_PLAIN_KEY);
+  if (plainRaw) {
+    try {
+      deposits = JSON.parse(plainRaw);
+    } catch {
+      deposits = [...SAMPLE_DEPOSITS];
+    }
+  } else {
+    deposits = [...SAMPLE_DEPOSITS];
+    localStorage.setItem(STORAGE_PLAIN_KEY, JSON.stringify(deposits));
+  }
+}
+
+function switchTab(tabName) {
+  activeTab = tabName;
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tabName);
+  });
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.classList.toggle('hidden', panel.id !== `panel-${tabName}`);
+  });
+  if (tabName === 'monthly') renderMonthlyTab();
+  if (tabName === 'withdraw') renderWithdrawTab();
+  if (tabName === 'reminders') renderRemindersTab();
+}
+
+function updateSinglePreview() {
+  const principal = Number(document.getElementById('inp-principal').value) || 0;
+  const annualRate = Number(document.getElementById('inp-rate').value) || 0;
+  const termMonths = Math.max(1, Number(document.getElementById('inp-term').value) || 1);
+  const type = document.getElementById('inp-type').value;
+  const startDate = document.getElementById('inp-start').value;
+  if (!startDate) return;
+
+  const summary = calculateDepositSummary({ principal, annualRate, termMonths, type, startDate });
+  document.getElementById('prev-maturity').textContent = summary.maturityDate;
+  document.getElementById('prev-interest').textContent = fmtTWD(summary.totalInterest);
+  document.getElementById('prev-total').textContent = fmtTWD(summary.maturityTotal);
+}
+
+function renderKPIs() {
+  const summaries = deposits.map(calculateDepositSummary);
+  const totalPrincipal = summaries.reduce((s, d) => s + d.totalPrincipal, 0);
+  const totalInterest = summaries.reduce((s, d) => s + d.totalInterest, 0);
+  const weightedRateSum = summaries.reduce((s, d) => s + d.totalPrincipal * d.annualRate, 0);
+  const avgRate = totalPrincipal > 0 ? weightedRateSum / totalPrincipal : 0;
+
+  document.getElementById('kpi-count').textContent = `${summaries.length} 筆`;
+  document.getElementById('kpi-principal').textContent = fmtTWD(totalPrincipal);
+  document.getElementById('kpi-total-interest').textContent = fmtTWD(totalInterest);
+  document.getElementById('kpi-avg-rate').textContent = `${avgRate.toFixed(2)}%`;
+}
+
+function renderMaturityBanner() {
+  const banner = document.getElementById('maturity-banner');
+  const textEl = document.getElementById('maturity-banner-text');
+  const reminders = getMaturityReminders(deposits, getTodayStr(), alertDays);
+  const attention = reminders.filter((r) => r.needsAttention);
+
+  if (attention.length === 0) {
+    banner.classList.add('hidden');
+    return;
+  }
+
+  const urgentCount = attention.filter((r) => r.daysRemaining <= 3).length;
+  const first = attention[0];
+  const dayLabel =
+    first.daysRemaining < 0
+      ? `已到期 ${Math.abs(first.daysRemaining)} 天`
+      : first.daysRemaining === 0
+      ? '今日到期'
+      : `還有 ${first.daysRemaining} 天到期`;
+
+  textEl.innerHTML = `<strong>⏰ 到期提醒：</strong>共有 <strong>${attention.length}</strong> 筆定存於 ${alertDays} 天內到期${
+    urgentCount > 0 ? `（含 ${urgentCount} 筆緊急）` : ''
+  }，最近一筆為「<strong>${escapeHTML(first.deposit.name)}</strong>」（${dayLabel}，本利和 ${fmtTWD(first.deposit.maturityTotal)}）。`;
+  banner.classList.remove('hidden');
+}
+
+function renderDepositList() {
+  const tbody = document.getElementById('deposit-tbody');
+  const emptyEl = document.getElementById('deposit-list-empty');
+  const tableWrap = document.getElementById('deposit-table-wrap');
+
+  if (deposits.length === 0) {
+    emptyEl.classList.remove('hidden');
+    tableWrap.classList.add('hidden');
+    tbody.innerHTML = '';
+    return;
+  }
+  emptyEl.classList.add('hidden');
+  tableWrap.classList.remove('hidden');
+
+  const summaries = deposits.map(calculateDepositSummary);
+  tbody.innerHTML = summaries
+    .map(
+      (d) => `
+      <tr>
+        <td>
+          <div style="font-weight: 600;">${escapeHTML(d.name)}</div>
+          <div class="text-muted" style="font-size: 0.75rem;">${TYPE_LABELS[d.type]}</div>
+        </td>
+        <td class="text-right tabular-nums">
+          <div>${fmtTWD(d.totalPrincipal)}</div>
+          ${d.type === 'installment' ? `<div class="text-muted" style="font-size: 0.75rem;">月存 ${fmtTWD(d.principal)}</div>` : ''}
+        </td>
+        <td class="text-right tabular-nums" style="font-weight: 600;">${d.annualRate.toFixed(3).replace(/\.?0+$/, '')}%</td>
+        <td class="tabular-nums">
+          <div>${d.termMonths} 個月</div>
+          <div class="text-muted" style="font-size: 0.75rem;">${d.startDate} ~ ${d.maturityDate}</div>
+        </td>
+        <td class="text-right tabular-nums text-success" style="font-weight: 700;">${fmtTWD(d.totalInterest)}</td>
+        <td class="text-right" style="white-space: nowrap;">
+          <button type="button" data-action="edit" data-id="${d.id}" class="btn-link">編輯</button>
+          <button type="button" data-action="delete" data-id="${d.id}" class="btn-link btn-link-danger">刪除</button>
+        </td>
+      </tr>
+    `
+    )
+    .join('');
+}
+
+function renderMonthlyTab() {
+  const targetYm = document.getElementById('inp-query-month').value;
+  if (!targetYm) return;
+
+  const report = getMonthlyInterestReport(deposits, targetYm);
+  document.getElementById('m-total-interest').textContent = fmtTWD(report.totalInterest);
+  document.getElementById('m-total-principal').textContent = fmtTWD(report.totalPrincipalReturned);
+
+  const nhiEl = document.getElementById('m-nhi-status');
+  if (report.nhiWarningCount > 0) {
+    const feeTotal = report.items.reduce((s, i) => s + i.estimatedNhiFee, 0);
+    nhiEl.innerHTML = `<span class="text-warning" style="font-weight: 700;">${report.nhiWarningCount} 筆達門檻</span> <span class="text-muted" style="font-size: 0.78rem;">(預估 2.11% 約 ${fmtTWD(feeTotal)})</span>`;
+  } else {
+    nhiEl.innerHTML = `<span class="text-success">無單筆達 2 萬元，免扣補充保費</span>`;
+  }
+
+  const tbody = document.getElementById('monthly-tbody');
+  const emptyEl = document.getElementById('monthly-empty');
+  if (report.items.length === 0) {
+    emptyEl.classList.remove('hidden');
+    tbody.innerHTML = '';
+  } else {
+    emptyEl.classList.add('hidden');
+    tbody.innerHTML = report.items
+      .map(
+        (item) => `
+        <tr>
+          <td class="tabular-nums">${item.payDate}</td>
+          <td style="font-weight: 600;">${escapeHTML(item.name)}</td>
+          <td class="text-muted" style="font-size: 0.78rem;">${TYPE_LABELS[item.type]} (第 ${item.period}/${item.termMonths} 期)</td>
+          <td class="text-right tabular-nums text-success" style="font-weight: 700;">${fmtTWD(item.interest)}</td>
+          <td class="text-right tabular-nums">${item.principalReturned > 0 ? fmtTWD(item.principalReturned) : '-'}</td>
+          <td class="text-right">
+            ${
+              item.nhiThresholdHit
+                ? `<span class="badge badge-warning">健保 ~${fmtTWD(item.estimatedNhiFee)}</span>`
+                : `<span class="text-muted" style="font-size: 0.75rem;">免扣</span>`
+            }
+          </td>
+        </tr>
+      `
+      )
+      .join('');
+  }
+
+  const proj = getMultiMonthProjection(deposits, targetYm, 12);
+  const maxVal = Math.max(100, ...proj.map((p) => p.totalInterest));
+  const chartEl = document.getElementById('projection-chart');
+  chartEl.innerHTML = `
+    <div class="chart-bars">
+      ${proj
+        .map((p) => {
+          const pct = Math.max(4, Math.round((p.totalInterest / maxVal) * 100));
+          const isSelected = p.yearMonth === targetYm;
+          const label =
+            p.totalInterest > 0
+              ? p.totalInterest >= 1000
+                ? (p.totalInterest / 1000).toFixed(1) + 'k'
+                : p.totalInterest
+              : '0';
+          return `
+            <button type="button" data-month="${p.yearMonth}" class="chart-col ${isSelected ? 'active' : ''}">
+              <span class="tabular-nums" style="font-size: 0.72rem;">${label}</span>
+              <div class="chart-bar" style="height: ${p.totalInterest === 0 ? 4 : pct}%;"></div>
+              <span class="tabular-nums" style="font-size: 0.72rem;">${p.yearMonth.slice(2)}</span>
+            </button>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+function renderWithdrawTab() {
+  const neededAmount = Number(document.getElementById('inp-need-amount').value) || 0;
+  const withdrawDate = document.getElementById('inp-withdraw-date').value;
+  const rateRule = document.getElementById('inp-rate-rule').value;
+  if (!withdrawDate) return;
+
+  const result = findOptimalWithdrawals(deposits, neededAmount, withdrawDate, { rateRule });
+  const bannerEl = document.getElementById('withdraw-summary-banner');
+  const recEl = document.getElementById('withdraw-recommendations');
+
+  if (result.evaluations.length === 0) {
+    bannerEl.className = 'alert-banner';
+    bannerEl.textContent = '目前沒有在該解約日可提領的有效定存。請先新增定存或調整解約日期。';
+    recEl.innerHTML = '';
+  } else if (!result.feasible) {
+    bannerEl.className = 'alert-banner error';
+    bannerEl.innerHTML = `<div><strong>總定存可取回金額不足：</strong>目前全部可解約定存合計實得 <strong>${fmtTWD(result.totalAvailable)}</strong>，距離需求 <strong>${fmtTWD(result.targetAmount)}</strong> 尚缺 <strong>${fmtTWD(result.shortfall)}</strong>。</div>`;
+  } else {
+    bannerEl.className = 'alert-banner success';
+    bannerEl.innerHTML = `<div>目前共有 <strong>${result.evaluations.length}</strong> 筆可解約定存（最高可籌措 <strong>${fmtTWD(result.totalAvailable)}</strong>），已為您找出符合 <strong>${fmtTWD(result.targetAmount)}</strong> 需求的最適配解約組合：</div>`;
+  }
+
+  recEl.innerHTML = result.recommendations
+    .map(
+      (rec, idx) => `
+      <div class="rec-card ${idx === 0 ? 'best' : ''}">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+          <span class="badge ${idx === 0 ? 'badge-primary' : ''}">${escapeHTML(rec.label)}</span>
+          <span class="text-muted" style="font-size: 0.75rem;">解約 ${rec.count} 筆</span>
+        </div>
+        <div class="grid-2" style="gap: 8px;">
+          <div>
+            <div class="kpi-label">總計實得現金</div>
+            <div class="tabular-nums" style="font-size: 1.1rem; font-weight: 700;">${fmtTWD(rec.totalCash)}</div>
+          </div>
+          <div>
+            <div class="kpi-label">放棄到期利息損失</div>
+            <div class="tabular-nums text-error" style="font-size: 1.1rem; font-weight: 700;">-${fmtTWD(rec.totalLoss)}</div>
+          </div>
+        </div>
+        <div class="text-muted" style="font-size: 0.78rem;">
+          超出需求餘額：<strong class="tabular-nums" style="color: var(--text);">${fmtTWD(rec.excessCash)}</strong>
+        </div>
+        <div style="border-top: 1px solid var(--border); padding-top: 8px;">
+          <div class="text-muted" style="font-size: 0.75rem; margin-bottom: 4px;">建議解約明細：</div>
+          ${rec.selected
+            .map(
+              (ev) => `
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; font-size: 0.8rem;">
+                <div>
+                  <div style="font-weight: 600;">${escapeHTML(ev.deposit.name)}</div>
+                  <div class="text-muted" style="font-size: 0.72rem;">
+                    ${ev.isMatured ? '已到期無損失' : `存滿 ${ev.fullMonths} 月・損失 ${fmtTWD(ev.interestLossVsMaturity)}`}
+                  </div>
+                </div>
+                <div class="tabular-nums" style="font-weight: 600; white-space: nowrap;">${fmtTWD(ev.netCashReceived)}</div>
+              </div>
+            `
+            )
+            .join('')}
+        </div>
+      </div>
+    `
+    )
+    .join('');
+
+  const evalTbody = document.getElementById('withdraw-eval-tbody');
+  const allEvals = deposits.map((d) => evaluateEarlyWithdrawal(d, withdrawDate, { rateRule }));
+  evalTbody.innerHTML = allEvals
+    .map((ev) => {
+      if (!ev.eligible) {
+        return `
+          <tr class="text-muted">
+            <td>${escapeHTML(ev.deposit.name)}</td>
+            <td colspan="6" style="font-size: 0.8rem;">${escapeHTML(ev.reason)}（起息日 ${ev.deposit.startDate}）</td>
+          </tr>
+        `;
+      }
+      return `
+        <tr>
+          <td>
+            <div style="font-weight: 600;">${escapeHTML(ev.deposit.name)}</div>
+            <div class="text-muted" style="font-size: 0.75rem;">${TYPE_LABELS[ev.deposit.type]}・原利率 ${ev.deposit.annualRate}%</div>
+          </td>
+          <td class="text-right tabular-nums">
+            ${ev.isMatured ? '<span class="text-success" style="font-weight: 600;">已到期</span>' : `${ev.elapsedDays} 天 (${ev.fullMonths} 月)`}
+          </td>
+          <td class="text-right tabular-nums">${ev.appliedAnnualRate.toFixed(3).replace(/\.?0+$/, '')}%</td>
+          <td class="text-right tabular-nums text-success">${fmtTWD(ev.earlyInterest)}</td>
+          <td class="text-right tabular-nums ${ev.clawbackAmount > 0 ? 'text-error' : 'text-muted'}">
+            ${ev.clawbackAmount > 0 ? `-${fmtTWD(ev.clawbackAmount)}` : '-'}
+          </td>
+          <td class="text-right tabular-nums" style="font-weight: 700;">${fmtTWD(ev.netCashReceived)}</td>
+          <td class="text-right tabular-nums ${ev.interestLossVsMaturity > 0 ? 'text-error' : 'text-success'}">
+            ${ev.interestLossVsMaturity > 0 ? `-${fmtTWD(ev.interestLossVsMaturity)}` : 'NT$ 0'}
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+}
+
+function renderRemindersTab() {
+  const reminders = getMaturityReminders(deposits, getTodayStr(), alertDays);
+  const tbody = document.getElementById('reminders-tbody');
+
+  const statusBadge = (r) => {
+    if (r.status === 'expired') return `<span class="badge badge-error">已到期 ${Math.abs(r.daysRemaining)} 天</span>`;
+    if (r.status === 'due_today') return `<span class="badge badge-error">今日到期</span>`;
+    if (r.status === 'urgent') return `<span class="badge badge-warning">緊急 (${r.daysRemaining} 天)</span>`;
+    if (r.status === 'upcoming') return `<span class="badge badge-warning">即將到期</span>`;
+    return `<span class="badge badge-success">計息中</span>`;
+  };
+
+  tbody.innerHTML = reminders
+    .map(
+      (r) => `
+      <tr>
+        <td>${statusBadge(r)}</td>
+        <td style="font-weight: 600;">${escapeHTML(r.deposit.name)}</td>
+        <td class="tabular-nums">${r.deposit.maturityDate}</td>
+        <td class="text-right tabular-nums">${r.daysRemaining >= 0 ? `${r.daysRemaining} 天` : `-${Math.abs(r.daysRemaining)} 天`}</td>
+        <td class="text-right tabular-nums" style="font-weight: 700;">${fmtTWD(r.deposit.maturityTotal)}</td>
+      </tr>
+    `
+    )
+    .join('');
+
+  updateVaultStatusUI();
+}
+
+function updateVaultStatusUI() {
+  const box = document.getElementById('vault-status-box');
+  const label = document.getElementById('storage-status-label');
+  const disableBtn = document.getElementById('btn-disable-vault');
+  const lockNowBtn = document.getElementById('btn-lock-now');
+
+  if (activePassphrase) {
+    box.innerHTML = `<span class="text-success" style="font-weight: 700;">✅ 已啟用 AES-256-GCM 本機加密儲存</span><br><span class="text-muted">瀏覽器 localStorage 僅存放密文，重新整理頁面需輸入主密碼解鎖。</span>`;
+    label.textContent = '🔒 已加密儲存於本機';
+    disableBtn.classList.remove('hidden');
+    lockNowBtn.classList.remove('hidden');
+  } else {
+    box.innerHTML = `<span class="text-warning" style="font-weight: 600;">⚠️ 目前為未加密本機儲存</span><br><span class="text-muted">資料僅存在您的瀏覽器（不會外傳），建議設定主密碼以防他人共用裝置時檢視。</span>`;
+    label.textContent = '資料僅存於本機瀏覽器';
+    disableBtn.classList.add('hidden');
+    lockNowBtn.classList.add('hidden');
+  }
+}
+
+function downloadFile(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function triggerBrowserNotifications() {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const reminders = getMaturityReminders(deposits, getTodayStr(), alertDays).filter((r) => r.needsAttention);
+  if (reminders.length === 0) return;
+  const first = reminders[0];
+  new Notification('台幣定存到期提醒', {
+    body: `共有 ${reminders.length} 筆定存即將到期，最近一筆：${first.deposit.name}（${first.deposit.maturityDate}）`,
+    icon: './icon.svg',
+  });
+}
+
+function resetForm() {
+  document.getElementById('edit-id').value = '';
+  document.getElementById('deposit-form').reset();
+  document.getElementById('inp-principal').value = 100000;
+  document.getElementById('inp-rate').value = 1.70;
+  document.getElementById('inp-term').value = 12;
+  document.getElementById('inp-start').value = getTodayStr();
+  document.getElementById('form-title').textContent = '新增台幣定存';
+  document.getElementById('btn-submit-deposit').textContent = '加入定存清單';
+  document.getElementById('btn-cancel-edit').classList.add('hidden');
+  updateSinglePreview();
+}
+
+function refreshAll() {
+  renderKPIs();
+  renderMaturityBanner();
+  renderDepositList();
+  updateVaultStatusUI();
+  if (activeTab === 'monthly') renderMonthlyTab();
+  if (activeTab === 'withdraw') renderWithdrawTab();
+  if (activeTab === 'reminders') renderRemindersTab();
+}
+
+// Bootstrap
+document.addEventListener('DOMContentLoaded', () => {
+  const today = getTodayStr();
+  document.getElementById('inp-start').value = today;
+  document.getElementById('inp-query-month').value = today.slice(0, 7);
+  document.getElementById('inp-withdraw-date').value = today;
+
+  loadInitialState();
+  updateSinglePreview();
+  refreshAll();
+  triggerBrowserNotifications();
+
+  // Register Service Worker for offline PWA
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  // Unlock Vault
+  document.getElementById('unlock-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pass = document.getElementById('inp-unlock-pass').value;
+    const errEl = document.getElementById('unlock-error');
+    try {
+      const vaultObj = JSON.parse(localStorage.getItem(STORAGE_VAULT_KEY));
+      deposits = await decryptVaultData(vaultObj, pass);
+      activePassphrase = pass;
+      errEl.classList.add('hidden');
+      document.getElementById('inp-unlock-pass').value = '';
+      document.getElementById('lock-overlay').classList.add('hidden');
+      refreshAll();
+      triggerBrowserNotifications();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  });
+
+  document.getElementById('btn-reset-vault').addEventListener('click', () => {
+    localStorage.removeItem(STORAGE_VAULT_KEY);
+    localStorage.removeItem(STORAGE_PLAIN_KEY);
+    activePassphrase = null;
+    deposits = [...SAMPLE_DEPOSITS];
+    document.getElementById('lock-overlay').classList.add('hidden');
+    saveDeposits();
+    refreshAll();
+  });
+
+  document.getElementById('btn-lock-now').addEventListener('click', () => {
+    if (!activePassphrase) return;
+    deposits = [];
+    activePassphrase = null;
+    document.getElementById('lock-overlay').classList.remove('hidden');
+    refreshAll();
+  });
+
+  // Tabs
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  // Form events
+  ['inp-principal', 'inp-rate', 'inp-type', 'inp-start', 'inp-term'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', updateSinglePreview);
+  });
+
+  document.querySelectorAll('.preset-term').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.getElementById('inp-term').value = btn.dataset.term;
+      document.getElementById('inp-rate').value = btn.dataset.rate;
+      updateSinglePreview();
+    });
+  });
+
+  document.getElementById('btn-cancel-edit').addEventListener('click', resetForm);
+
+  document.getElementById('deposit-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const editId = document.getElementById('edit-id').value;
+    const item = {
+      id: editId || 'dep_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      name: document.getElementById('inp-name').value.trim(),
+      principal: Number(document.getElementById('inp-principal').value),
+      annualRate: Number(document.getElementById('inp-rate').value),
+      type: document.getElementById('inp-type').value,
+      startDate: document.getElementById('inp-start').value,
+      termMonths: Number(document.getElementById('inp-term').value),
+    };
+    if (editId) {
+      deposits = deposits.map((d) => (d.id === editId ? item : d));
+    } else {
+      deposits.push(item);
+    }
+    await saveDeposits();
+    resetForm();
+    refreshAll();
+  });
+
+  // Table row actions
+  document.getElementById('deposit-tbody').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    const id = btn.dataset.id;
+    if (btn.dataset.action === 'edit') {
+      const target = deposits.find((d) => d.id === id);
+      if (!target) return;
+      document.getElementById('edit-id').value = target.id;
+      document.getElementById('inp-name').value = target.name;
+      document.getElementById('inp-principal').value = target.principal;
+      document.getElementById('inp-rate').value = target.annualRate;
+      document.getElementById('inp-type').value = target.type;
+      document.getElementById('inp-start').value = target.startDate;
+      document.getElementById('inp-term').value = target.termMonths;
+      document.getElementById('form-title').textContent = '編輯定存';
+      document.getElementById('btn-submit-deposit').textContent = '儲存變更';
+      document.getElementById('btn-cancel-edit').classList.remove('hidden');
+      updateSinglePreview();
+      switchTab('manage');
+    } else if (btn.dataset.action === 'delete') {
+      deposits = deposits.filter((d) => d.id !== id);
+      await saveDeposits();
+      refreshAll();
+    }
+  });
+
+  // Chart month click
+  document.getElementById('projection-chart').addEventListener('click', (e) => {
+    const col = e.target.closest('button[data-month]');
+    if (!col) return;
+    document.getElementById('inp-query-month').value = col.dataset.month;
+    renderMonthlyTab();
+  });
+
+  // Sample & Clear
+  document.getElementById('btn-load-sample').addEventListener('click', async () => {
+    deposits = [...SAMPLE_DEPOSITS];
+    await saveDeposits();
+    refreshAll();
+  });
+
+  document.getElementById('btn-clear-all').addEventListener('click', async () => {
+    deposits = [];
+    await saveDeposits();
+    refreshAll();
+  });
+
+  // Monthly & Withdraw reactive
+  document.getElementById('inp-query-month').addEventListener('change', renderMonthlyTab);
+  ['inp-need-amount', 'inp-withdraw-date', 'inp-rate-rule'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', renderWithdrawTab);
+    document.getElementById(id).addEventListener('change', renderWithdrawTab);
+  });
+
+  // Reminders & Banner
+  document.getElementById('btn-banner-goto-reminders').addEventListener('click', () => switchTab('reminders'));
+  const exportIcsHandler = () => {
+    const ics = generateMaturityICS(deposits);
+    downloadFile(`twd-deposits-maturity-${getTodayStr()}.ics`, ics, 'text/calendar;charset=utf-8');
+  };
+  document.getElementById('btn-banner-export-ics').addEventListener('click', exportIcsHandler);
+  document.getElementById('btn-export-ics').addEventListener('click', exportIcsHandler);
+
+  document.getElementById('inp-alert-days').addEventListener('change', (e) => {
+    alertDays = Number(e.target.value) || 14;
+    localStorage.setItem(STORAGE_ALERT_DAYS_KEY, String(alertDays));
+    renderMaturityBanner();
+    renderRemindersTab();
+  });
+
+  document.getElementById('btn-enable-notify').addEventListener('click', async () => {
+    if (!('Notification' in window)) {
+      alert('此瀏覽器不支援桌面通知，建議使用「匯出 .ics 行事曆提醒」。');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm === 'granted') {
+      triggerBrowserNotifications();
+      alert('已啟用瀏覽器到期通知！');
+    } else {
+      alert('瀏覽器通知權限未開啟，您仍可使用「匯出 .ics 行事曆提醒」。');
+    }
+  });
+
+  // Local Vault Lock Setup
+  document.getElementById('vault-lock-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pass = document.getElementById('inp-vault-pass').value;
+    if (pass.length < 4) return;
+    activePassphrase = pass;
+    await saveDeposits();
+    document.getElementById('inp-vault-pass').value = '';
+    alert('已啟用 AES-256-GCM 本機加密儲存！');
+  });
+
+  document.getElementById('btn-disable-vault').addEventListener('click', async () => {
+    activePassphrase = null;
+    await saveDeposits();
+    alert('已解除本機密碼鎖。');
+  });
+
+  // Cross-Device Encrypted Sync
+  const syncFeedback = document.getElementById('sync-feedback');
+  document.getElementById('btn-gen-sync').addEventListener('click', async () => {
+    const pass = document.getElementById('inp-sync-pass').value;
+    try {
+      const token = await exportSyncToken(deposits, pass);
+      document.getElementById('txt-sync-token').value = token;
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(token).catch(() => {});
+      }
+      syncFeedback.className = 'text-success';
+      syncFeedback.textContent = '已產生並複製加密同步碼！';
+    } catch (err) {
+      syncFeedback.className = 'text-error';
+      syncFeedback.textContent = err.message;
+    }
+  });
+
+  document.getElementById('btn-import-sync').addEventListener('click', async () => {
+    const pass = document.getElementById('inp-sync-pass').value;
+    const token = document.getElementById('txt-sync-token').value;
+    try {
+      const restored = await importSyncToken(token, pass);
+      if (!Array.isArray(restored)) throw new Error('資料格式不符');
+      deposits = restored;
+      await saveDeposits();
+      refreshAll();
+      syncFeedback.className = 'text-success';
+      syncFeedback.textContent = `成功解密並匯入 ${deposits.length} 筆定存！`;
+    } catch (err) {
+      syncFeedback.className = 'text-error';
+      syncFeedback.textContent = err.message;
+    }
+  });
+
+  document.getElementById('btn-download-vault').addEventListener('click', async () => {
+    const pass = document.getElementById('inp-sync-pass').value;
+    try {
+      const vault = await encryptVaultData(deposits, pass);
+      downloadFile(`twd-vault-${getTodayStr()}.twdvault`, JSON.stringify(vault, null, 2), 'application/json');
+      syncFeedback.className = 'text-success';
+      syncFeedback.textContent = '已下載加密保險庫檔案！';
+    } catch (err) {
+      syncFeedback.className = 'text-error';
+      syncFeedback.textContent = err.message;
+    }
+  });
+
+  document.getElementById('inp-upload-vault').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const pass = document.getElementById('inp-sync-pass').value;
+    try {
+      const text = await file.text();
+      const vaultObj = JSON.parse(text);
+      const restored = await decryptVaultData(vaultObj, pass);
+      if (!Array.isArray(restored)) throw new Error('資料格式不符');
+      deposits = restored;
+      await saveDeposits();
+      refreshAll();
+      syncFeedback.className = 'text-success';
+      syncFeedback.textContent = `成功從檔案解密並匯入 ${deposits.length} 筆定存！`;
+    } catch (err) {
+      syncFeedback.className = 'text-error';
+      syncFeedback.textContent = err.message;
+    } finally {
+      e.target.value = '';
+    }
+  });
+});

@@ -1,0 +1,204 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEPOSIT_TYPES,
+  calculateDepositSummary,
+  getMonthlyInterestReport,
+  evaluateEarlyWithdrawal,
+  findOptimalWithdrawals,
+} from './calculator.js';
+import {
+  encryptVaultData,
+  decryptVaultData,
+  exportSyncToken,
+  importSyncToken,
+} from './crypto-vault.js';
+import {
+  getMaturityReminders,
+  generateMaturityICS,
+} from './reminders.js';
+
+test('整存整付：月複利與到期領息計算正確', () => {
+  const dep = {
+    id: 'd1',
+    name: '台銀整存整付 1 年',
+    principal: 100000,
+    annualRate: 1.7,
+    termMonths: 12,
+    type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+    startDate: '2026-01-15',
+  };
+  const summary = calculateDepositSummary(dep);
+  assert.equal(summary.maturityDate, '2027-01-15');
+  assert.equal(summary.totalInterest, 1713);
+  assert.equal(summary.maturityTotal, 101713);
+  assert.equal(summary.schedule.length, 1);
+  assert.equal(summary.schedule[0].yearMonth, '2027-01');
+});
+
+test('存本取息：單利按月領息與月底日期對齊', () => {
+  const dep = {
+    id: 'd2',
+    name: '郵局存本取息',
+    principal: 600000,
+    annualRate: 1.68,
+    termMonths: 6,
+    type: DEPOSIT_TYPES.MONTHLY_INTEREST,
+    startDate: '2026-01-31',
+  };
+  const summary = calculateDepositSummary(dep);
+  assert.equal(summary.schedule.length, 6);
+  assert.equal(summary.schedule[0].payDate, '2026-02-28');
+  assert.equal(summary.schedule[0].interest, 840);
+  assert.equal(summary.schedule[5].principalReturned, 600000);
+  assert.equal(summary.totalInterest, 840 * 6);
+});
+
+test('某月總利息查詢與二代健保 20,000 元門檻提醒', () => {
+  const deposits = [
+    {
+      id: 'a',
+      name: '大額整存整付',
+      principal: 1500000,
+      annualRate: 1.7,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2025-12-10',
+    },
+    {
+      id: 'b',
+      name: '月領息定存',
+      principal: 300000,
+      annualRate: 1.6,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.MONTHLY_INTEREST,
+      startDate: '2026-03-05',
+    },
+  ];
+  const report = getMonthlyInterestReport(deposits, '2026-12');
+  assert.equal(report.items.length, 2);
+  assert.equal(report.nhiWarningCount, 1);
+  assert.ok(report.totalInterest > 25000);
+});
+
+test('中途解約：未滿一個月不計息、存本取息扣回溢領利息', () => {
+  const underOneMonth = {
+    id: 'u1',
+    name: '剛存不久',
+    principal: 100000,
+    annualRate: 1.7,
+    termMonths: 12,
+    type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+    startDate: '2026-12-01',
+  };
+  const ev1 = evaluateEarlyWithdrawal(underOneMonth, '2026-12-20');
+  assert.equal(ev1.eligible, true);
+  assert.equal(ev1.earlyInterest, 0);
+  assert.equal(ev1.netCashReceived, 100000);
+
+  const monthlyDep = {
+    id: 'm1',
+    name: '存本取息 1 年',
+    principal: 1000000,
+    annualRate: 1.7,
+    termMonths: 12,
+    type: DEPOSIT_TYPES.MONTHLY_INTEREST,
+    startDate: '2026-08-01',
+  };
+  const ev2 = evaluateEarlyWithdrawal(monthlyDep, '2026-12-05');
+  assert.equal(ev2.fullMonths, 4);
+  assert.ok(ev2.paidInterestSoFar > ev2.earlyInterest);
+  assert.ok(ev2.clawbackAmount > 0);
+  assert.equal(ev2.netCashReceived, 1000000 + ev2.earlyInterest - ev2.paidInterestSoFar);
+});
+
+test('最適解約組合：根據需求金額選出利息損失最小與筆數最少方案', () => {
+  const deposits = [
+    {
+      id: 'd1',
+      name: '高利 1 年期（剛存 2 個月）',
+      principal: 200000,
+      annualRate: 1.8,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-10-01',
+    },
+    {
+      id: 'd2',
+      name: '小額定存 A（快到期）',
+      principal: 150000,
+      annualRate: 1.5,
+      termMonths: 6,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-06-25',
+    },
+    {
+      id: 'd3',
+      name: '小額定存 B（低利）',
+      principal: 150000,
+      annualRate: 1.3,
+      termMonths: 6,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-07-10',
+    },
+  ];
+
+  const result = findOptimalWithdrawals(deposits, 280000, '2026-12-17');
+  assert.equal(result.feasible, true);
+  assert.ok(result.recommendations.length >= 1);
+  const best = result.recommendations[0];
+  const pickedIds = best.selected.map((s) => s.deposit.id).sort();
+  assert.deepEqual(pickedIds, ['d2', 'd3']);
+  assert.ok(best.totalCash >= 280000);
+});
+
+test('零知識加密保險庫：AES-256-GCM 加解密與錯誤密碼拒絕', async () => {
+  const sample = [{ id: 'x1', name: '秘密定存', principal: 500000 }];
+  const vault = await encryptVaultData(sample, 'my-secret-pass');
+  assert.equal(vault.alg, 'AES-256-GCM');
+  assert.ok(vault.ct && !vault.ct.includes('秘密定存'));
+
+  const decrypted = await decryptVaultData(vault, 'my-secret-pass');
+  assert.deepEqual(decrypted, sample);
+
+  await assert.rejects(() => decryptVaultData(vault, 'wrong-pass'), /密碼錯誤/);
+
+  const token = await exportSyncToken(sample, 'sync-1234');
+  assert.ok(token.startsWith('TWDV1:'));
+  const restored = await importSyncToken(token, 'sync-1234');
+  assert.deepEqual(restored, sample);
+});
+
+test('到期提醒與 .ics 行事曆匯出', () => {
+  const deposits = [
+    {
+      id: 'r1',
+      name: '即將到期定存',
+      principal: 100000,
+      annualRate: 1.5,
+      termMonths: 6,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-06-22',
+    },
+    {
+      id: 'r2',
+      name: '遠期定存',
+      principal: 200000,
+      annualRate: 1.7,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-10-01',
+    },
+  ];
+  const reminders = getMaturityReminders(deposits, '2026-12-17', 14);
+  assert.equal(reminders[0].deposit.id, 'r1');
+  assert.equal(reminders[0].daysRemaining, 5);
+  assert.equal(reminders[0].needsAttention, true);
+  assert.equal(reminders[1].needsAttention, false);
+
+  const ics = generateMaturityICS(deposits);
+  assert.ok(ics.includes('BEGIN:VCALENDAR'));
+  assert.ok(ics.includes('DTSTART;VALUE=DATE:20261222'));
+  assert.ok(ics.includes('TRIGGER:-P7D'));
+  assert.ok(ics.includes('TRIGGER:-P1D'));
+});

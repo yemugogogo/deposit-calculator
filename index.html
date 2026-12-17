@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台幣定存利率計算與最適解約試算</title>
+  <meta name="description" content="零知識端對端加密的台幣定存利率計算、某月領息查詢、到期提醒與解定存最適配組合工具" />
+  <meta name="theme-color" content="#1d4ed8" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Encrypted Vault Lock Screen -->
+  <div id="lock-overlay" class="lock-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+    <div class="lock-card">
+      <div style="font-size: 1.5rem; margin-bottom: 6px;">🔒</div>
+      <h2 id="lock-title" style="margin: 0 0 6px; font-size: 1.15rem;">本機定存保險庫已加密鎖定</h2>
+      <p class="text-muted" style="font-size: 0.82rem; margin: 0 0 14px;">
+        您的定存資料以 AES-256-GCM 加密儲存於本機，請輸入主密碼解鎖檢視。
+      </p>
+      <form id="unlock-form">
+        <div class="form-group">
+          <label for="inp-unlock-pass" class="form-label">主密碼</label>
+          <input id="inp-unlock-pass" type="password" class="form-control" placeholder="請輸入主密碼" required autocomplete="current-password" />
+        </div>
+        <div id="unlock-error" class="text-error hidden" style="font-size: 0.8rem; margin-bottom: 10px;"></div>
+        <button type="submit" class="btn btn-primary" style="width: 100%;">解鎖保險庫</button>
+      </form>
+      <div style="margin-top: 14px; text-align: center;">
+        <button id="btn-reset-vault" type="button" class="btn-link btn-link-danger" style="font-size: 0.75rem;">
+          忘記密碼？清除本機加密資料並重新開始
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="container">
+    <!-- Header -->
+    <header class="app-header">
+      <div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+          <h1 class="app-title">台幣定存利率與解約最適配試算</h1>
+          <span class="privacy-pill" title="純前端運算，無後端伺服器，無任何資料外傳">
+            🔒 零知識隱私保護
+          </span>
+        </div>
+        <p class="app-subtitle">
+          支援整存整付、存本取息、零存整付・某月領息查詢・到期提醒・解定存損失最小化
+        </p>
+      </div>
+      <div class="header-actions">
+        <button id="btn-lock-now" type="button" class="btn hidden">🔒 立即鎖定</button>
+        <button id="btn-load-sample" type="button" class="btn">載入範例定存</button>
+        <button id="btn-clear-all" type="button" class="btn btn-danger">清空全部</button>
+      </div>
+    </header>
+
+    <!-- Maturity Alert Banner -->
+    <div id="maturity-banner" class="alert-banner warning hidden">
+      <div id="maturity-banner-text"></div>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <button id="btn-banner-goto-reminders" type="button" class="btn btn-sm">檢視到期提醒</button>
+        <button id="btn-banner-export-ics" type="button" class="btn btn-sm">匯出 .ics 行事曆</button>
+      </div>
+    </div>
+
+    <!-- KPIs -->
+    <section class="kpi-grid">
+      <div class="card">
+        <div class="kpi-label">有效定存筆數</div>
+        <div id="kpi-count" class="kpi-value tabular-nums">0 筆</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">總投入本金</div>
+        <div id="kpi-principal" class="kpi-value tabular-nums">NT$ 0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">預估到期總利息</div>
+        <div id="kpi-total-interest" class="kpi-value tabular-nums text-success">NT$ 0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">加權平均年利率</div>
+        <div id="kpi-avg-rate" class="kpi-value tabular-nums">0.00%</div>
+      </div>
+    </section>
+
+    <!-- Tabs -->
+    <nav class="tabs" role="tablist">
+      <button data-tab="manage" class="tab-btn active" role="tab">1. 定存清單與新增</button>
+      <button data-tab="monthly" class="tab-btn" role="tab">2. 某月利息查詢</button>
+      <button data-tab="withdraw" class="tab-btn" role="tab">3. 解定存最適配試算</button>
+      <button data-tab="reminders" class="tab-btn" role="tab">4. 到期提醒與隱私同步</button>
+    </nav>
+
+    <!-- TAB 1: Manage -->
+    <section id="panel-manage" class="tab-panel manage-grid">
+      <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+          <h2 id="form-title" style="margin: 0; font-size: 1rem;">新增台幣定存</h2>
+          <button id="btn-cancel-edit" type="button" class="btn-link hidden">取消編輯</button>
+        </div>
+
+        <form id="deposit-form">
+          <input type="hidden" id="edit-id" value="" />
+
+          <div class="form-group">
+            <label for="inp-name" class="form-label">定存名稱 / 銀行備註</label>
+            <input id="inp-name" type="text" class="form-control" placeholder="例如：台銀 1 年期 #1" required />
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label for="inp-principal" class="form-label">本金 / 每期金額 (NT$)</label>
+              <input id="inp-principal" type="number" class="form-control tabular-nums" min="1000" step="1000" value="100000" required />
+            </div>
+            <div class="form-group">
+              <label for="inp-rate" class="form-label">年利率 (%)</label>
+              <input id="inp-rate" type="number" class="form-control tabular-nums" min="0.01" max="20" step="0.005" value="1.70" required />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="inp-type" class="form-label">計息與領息方式</label>
+            <select id="inp-type" class="form-control">
+              <option value="compound_maturity">整存整付（按月複利，到期一次領本息）</option>
+              <option value="monthly_interest">存本取息（單利，按月領息，到期領本金）</option>
+              <option value="installment">零存整付（每月定額存入，到期一次領本息）</option>
+            </select>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label for="inp-start" class="form-label">起息日</label>
+              <input id="inp-start" type="date" class="form-control tabular-nums" required />
+            </div>
+            <div class="form-group">
+              <label for="inp-term" class="form-label">存期 (月數)</label>
+              <input id="inp-term" type="number" class="form-control tabular-nums" min="1" max="60" value="12" required />
+            </div>
+          </div>
+
+          <div class="preset-row">
+            <span class="text-muted" style="font-size: 0.75rem;">快選天期：</span>
+            <button type="button" data-term="3" data-rate="1.285" class="btn btn-sm preset-term">3M</button>
+            <button type="button" data-term="6" data-rate="1.415" class="btn btn-sm preset-term">6M</button>
+            <button type="button" data-term="9" data-rate="1.525" class="btn btn-sm preset-term">9M</button>
+            <button type="button" data-term="12" data-rate="1.700" class="btn btn-sm preset-term">1年</button>
+            <button type="button" data-term="24" data-rate="1.715" class="btn btn-sm preset-term">2年</button>
+            <button type="button" data-term="36" data-rate="1.725" class="btn btn-sm preset-term">3年</button>
+          </div>
+
+          <div class="preview-box">
+            <div class="preview-row">
+              <span class="text-muted">預估到期日</span>
+              <span id="prev-maturity" class="tabular-nums" style="font-weight: 600;">-</span>
+            </div>
+            <div class="preview-row">
+              <span class="text-muted">預估總利息</span>
+              <span id="prev-interest" class="tabular-nums text-success" style="font-weight: 700;">NT$ 0</span>
+            </div>
+            <div class="preview-row">
+              <span class="text-muted">到期總本利和</span>
+              <span id="prev-total" class="tabular-nums" style="font-weight: 700;">NT$ 0</span>
+            </div>
+          </div>
+
+          <button type="submit" id="btn-submit-deposit" class="btn btn-primary" style="width: 100%;">
+            加入定存清單
+          </button>
+        </form>
+      </div>
+
+      <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 6px;">
+          <h2 style="margin: 0; font-size: 1rem;">現有定存明細</h2>
+          <span id="storage-status-label" class="text-muted" style="font-size: 0.75rem;">資料僅存於本機瀏覽器</span>
+        </div>
+
+        <div id="deposit-list-empty" class="hidden text-muted" style="padding: 36px 0; text-align: center; font-size: 0.9rem;">
+          尚無定存資料，請從左側新增或點擊右上角「載入範例定存」。
+        </div>
+
+        <div id="deposit-table-wrap" class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>名稱 / 類型</th>
+                <th class="text-right">本金 (NT$)</th>
+                <th class="text-right">年利率</th>
+                <th>存期 / 起迄日</th>
+                <th class="text-right">到期總息</th>
+                <th class="text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="deposit-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: Monthly Query -->
+    <section id="panel-monthly" class="tab-panel stack hidden">
+      <div class="card">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 16px;">
+          <div>
+            <h2 style="margin: 0; font-size: 1rem;">查詢指定月份可領取利息</h2>
+            <p class="text-muted" style="margin: 4px 0 0; font-size: 0.78rem;">
+              包含「存本取息」當月配息，以及「整存整付 / 零存整付」於當月到期一次領取的複利利息
+            </p>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <label for="inp-query-month" class="form-label" style="margin: 0;">查詢月份：</label>
+            <input id="inp-query-month" type="month" class="form-control tabular-nums" style="width: auto;" />
+          </div>
+        </div>
+
+        <div class="grid-3" style="margin-bottom: 16px;">
+          <div class="preview-box" style="margin: 0;">
+            <div class="kpi-label">當月實領利息總額</div>
+            <div id="m-total-interest" class="kpi-value tabular-nums text-success">NT$ 0</div>
+          </div>
+          <div class="preview-box" style="margin: 0;">
+            <div class="kpi-label">當月到期領回本金</div>
+            <div id="m-total-principal" class="kpi-value tabular-nums">NT$ 0</div>
+          </div>
+          <div class="preview-box" style="margin: 0;">
+            <div class="kpi-label">二代健保門檻提醒 (單筆 ≥ 2萬)</div>
+            <div id="m-nhi-status" style="margin-top: 6px; font-size: 0.85rem; font-weight: 500;">無須扣繳</div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>入帳日</th>
+                <th>定存名稱</th>
+                <th>計息方式 / 期數</th>
+                <th class="text-right">實領利息</th>
+                <th class="text-right">領回本金</th>
+                <th class="text-right">稅費提醒</th>
+              </tr>
+            </thead>
+            <tbody id="monthly-tbody"></tbody>
+          </table>
+          <div id="monthly-empty" class="hidden text-muted" style="padding: 28px 0; text-align: center; font-size: 0.88rem;">
+            該月份沒有任何實際入帳的定存利息或到期本金。
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+          <h3 style="margin: 0; font-size: 0.95rem;">未來 12 個月利息收入分布</h3>
+          <span class="text-muted" style="font-size: 0.75rem;">點擊長條可切換上方查詢月份</span>
+        </div>
+        <div id="projection-chart" class="chart-scroll"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Early Withdrawal Optimizer -->
+    <section id="panel-withdraw" class="tab-panel stack hidden">
+      <div class="card">
+        <h2 style="margin: 0; font-size: 1rem;">當月解定存最適配試算</h2>
+        <p class="text-muted" style="margin: 4px 0 14px; font-size: 0.78rem;">
+          輸入您需要動用的資金總額與預計解約日，系統將依台灣銀行業實務計算各筆解約實得現金與損失，並找出最適合解約的定存組合
+        </p>
+
+        <div class="grid-3" style="margin-bottom: 14px;">
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-need-amount" class="form-label">當月需要現金總額 (NT$)</label>
+            <input id="inp-need-amount" type="number" class="form-control tabular-nums" min="1000" step="10000" value="300000" />
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-withdraw-date" class="form-label">預計解約 / 用款日期</label>
+            <input id="inp-withdraw-date" type="date" class="form-control tabular-nums" />
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-rate-rule" class="form-label">中途解約計息規則</label>
+            <select id="inp-rate-rule" class="form-control">
+              <option value="board_80">依實際存期對應牌告利率 8 折（銀行標準）</option>
+              <option value="original_80">依原約定利率 8 折簡算</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="withdraw-summary-banner" class="alert-banner" style="margin-bottom: 14px;"></div>
+        <div id="withdraw-recommendations" class="grid-3"></div>
+      </div>
+
+      <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;">
+          <h3 style="margin: 0; font-size: 0.95rem;">各筆定存於該日解約試算明細</h3>
+          <span class="text-muted" style="font-size: 0.75rem;">未滿 1 個月不計息；存本取息若溢領月息將自本金扣回</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>定存名稱</th>
+                <th class="text-right">已存天數 / 足月</th>
+                <th class="text-right">解約適用年率</th>
+                <th class="text-right">解約實得利息</th>
+                <th class="text-right">溢領倒扣</th>
+                <th class="text-right">實得現金</th>
+                <th class="text-right">放棄到期利息損失</th>
+              </tr>
+            </thead>
+            <tbody id="withdraw-eval-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Maturity Reminders & Zero-Knowledge Privacy Sync -->
+    <section id="panel-reminders" class="tab-panel stack hidden">
+      <!-- Reminders Card -->
+      <div class="card">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px;">
+          <div>
+            <h2 style="margin: 0; font-size: 1rem;">定存到期提醒中心</h2>
+            <p class="text-muted" style="margin: 4px 0 0; font-size: 0.78rem;">
+              支援網站內到期警示、瀏覽器即時通知，以及匯出跨裝置行事曆提醒（.ics，含到期前 7 天與 1 天鬧鐘）
+            </p>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+            <label for="inp-alert-days" class="form-label" style="margin: 0;">提前提醒：</label>
+            <select id="inp-alert-days" class="form-control" style="width: auto; padding: 6px 10px; font-size: 0.82rem;">
+              <option value="7">7 天內</option>
+              <option value="14" selected>14 天內</option>
+              <option value="30">30 天內</option>
+              <option value="60">60 天內</option>
+            </select>
+            <button id="btn-enable-notify" type="button" class="btn">🔔 啟用瀏覽器通知</button>
+            <button id="btn-export-ics" type="button" class="btn btn-primary" style="padding: 7px 12px; font-size: 0.8rem;">📅 匯出 .ics 行事曆提醒</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>狀態</th>
+                <th>定存名稱</th>
+                <th>到期日</th>
+                <th class="text-right">剩餘天數</th>
+                <th class="text-right">到期本利和</th>
+              </tr>
+            </thead>
+            <tbody id="reminders-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Zero-Knowledge Privacy & Cross-Device Sync -->
+      <div class="grid-2">
+        <div class="card">
+          <h2 style="margin: 0 0 6px; font-size: 1rem;">🔒 本機保險庫密碼鎖（AES-256-GCM）</h2>
+          <p class="text-muted" style="margin: 0 0 12px; font-size: 0.78rem;">
+            開啟後，瀏覽器儲存空間僅存放經 PBKDF2 + AES-256-GCM 加密後的密文，無任何明文紀錄。密碼僅存在您的腦中，系統絕不保存。
+          </p>
+          <div id="vault-status-box" class="preview-box" style="margin-bottom: 12px;"></div>
+          <form id="vault-lock-form">
+            <div class="form-group">
+              <label for="inp-vault-pass" class="form-label">設定 / 更新本機加密主密碼（至少 4 字元）</label>
+              <input id="inp-vault-pass" type="password" class="form-control" placeholder="輸入主密碼" minlength="4" autocomplete="new-password" />
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+              <button type="submit" class="btn btn-primary" style="padding: 8px 14px; font-size: 0.82rem;">啟用 / 更新本機加密鎖</button>
+              <button id="btn-disable-vault" type="button" class="btn btn-danger hidden">解除本機密碼鎖</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2 style="margin: 0 0 6px; font-size: 1rem;">📱 跨裝置端對端加密同步</h2>
+          <p class="text-muted" style="margin: 0 0 12px; font-size: 0.78rem;">
+            免登入帳號、免上傳伺服器！將定存資料加密為「同步密文」或「.twdvault」加密檔，傳送到另一台手機/電腦後輸入同一組密碼即可還原。
+          </p>
+          <div class="form-group">
+            <label for="inp-sync-pass" class="form-label">跨裝置同步加密密碼（至少 4 字元）</label>
+            <input id="inp-sync-pass" type="password" class="form-control" placeholder="請輸入加密/解密密碼" minlength="4" />
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+            <button id="btn-gen-sync" type="button" class="btn">產生加密同步碼</button>
+            <button id="btn-download-vault" type="button" class="btn">下載 .twdvault 檔</button>
+            <label class="btn" style="margin: 0;">
+              匯入 .twdvault 檔
+              <input id="inp-upload-vault" type="file" accept=".twdvault,.json" class="hidden" />
+            </label>
+          </div>
+          <div class="form-group" style="margin-bottom: 8px;">
+            <label for="txt-sync-token" class="form-label">加密同步碼（可複製到另一台裝置，或貼上後點匯入）</label>
+            <textarea id="txt-sync-token" rows="3" class="form-control" placeholder="TWDV1:..."></textarea>
+          </div>
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <button id="btn-import-sync" type="button" class="btn btn-primary" style="padding: 7px 14px; font-size: 0.82rem;">解密並匯入同步碼</button>
+            <span id="sync-feedback" style="font-size: 0.78rem;"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
