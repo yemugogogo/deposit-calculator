@@ -5,6 +5,7 @@ import {
   evaluateEarlyWithdrawal,
   findOptimalWithdrawals,
   resolveDepositDates,
+  evaluatePromoDepositOpportunity,
 } from './calculator.js';
 import {
   encryptVaultData,
@@ -109,6 +110,7 @@ function switchTab(tabName) {
   if (tabName === 'monthly') renderMonthlyTab();
   if (tabName === 'withdraw') renderWithdrawTab();
   if (tabName === 'reminders') renderRemindersTab();
+  if (tabName === 'promo') renderPromoTab();
 }
 
 function updateSinglePreview() {
@@ -530,6 +532,151 @@ function resetForm() {
   updateSinglePreview();
 }
 
+function renderPromoTab() {
+  const promoDeadline = document.getElementById('inp-promo-deadline').value;
+  const switchDate = document.getElementById('inp-promo-switch-date').value;
+  if (!promoDeadline || !switchDate) return;
+
+  const res = evaluatePromoDepositOpportunity(deposits, {
+    promoName: document.getElementById('inp-promo-name').value.trim() || '優利定存專案',
+    promoDeadline,
+    switchDate,
+    promoRate: Number(document.getElementById('inp-promo-rate').value) || 0,
+    promoTermMonths: Number(document.getElementById('inp-promo-term').value) || 1,
+    reinvestRate: Number(document.getElementById('inp-promo-reinvest').value) || 0,
+    minAmount: Number(document.getElementById('inp-promo-min').value) || 0,
+    maxAmount: Number(document.getElementById('inp-promo-max').value) || 0,
+    rateRule: document.getElementById('inp-promo-rule').value,
+  });
+
+  const banner = document.getElementById('promo-verdict-banner');
+  const cardsEl = document.getElementById('promo-summary-cards');
+
+  if (deposits.length === 0) {
+    banner.className = 'alert-banner';
+    banner.textContent = '目前尚無定存資料，請先於「1. 定存清單與新增」加入定存。';
+    cardsEl.innerHTML = '';
+  } else if (res.recommendationMode === 'natural_only') {
+    banner.className = 'alert-banner success';
+    banner.innerHTML = `<div><strong>✅ 結論：來得及承作且無須解約！</strong>您有 <strong>${res.bestOverall.natItems.length}</strong> 筆定存於截止日前自然到期，可零損失轉存 <strong>${fmtTWD(res.bestOverall.investedInPromo)}</strong>（預估優利總息 <strong>${fmtTWD(res.bestOverall.promoInterest)}</strong>，較基準利率淨多賺 <strong>+${fmtTWD(res.bestOverall.totalNetAdvantage)}</strong>）。</div>`;
+  } else if (res.recommendationMode === 'partial_break') {
+    banner.className = 'alert-banner success';
+    const earlyNames = res.bestOverall.earlyItems.map((e) => escapeHTML(e.deposit.name)).join('、');
+    banner.innerHTML = `<div><strong>💡 結論：部分解約轉存更划算！</strong>建議保留其餘定存，將「<strong>${earlyNames}</strong>」提前解約${
+      res.bestOverall.natItems.length > 0 ? `並搭配 ${res.bestOverall.natItems.length} 筆自然到期定存` : ''
+    }，合計轉存 <strong>${fmtTWD(res.bestOverall.investedInPromo)}</strong>，扣除解約損失後同期間仍淨多賺 <strong class="text-success">+${fmtTWD(res.bestOverall.totalNetAdvantage)}</strong>。</div>`;
+  } else {
+    banner.className = 'alert-banner warning';
+    banner.innerHTML = `<div><strong>🛑 結論：不建議提前解約轉存！</strong>手上沒有足夠的截止日前自然到期定存，且提前解約的利息損失大於優利方案所能補回的利差（或未達最低門檻），建議維持原定存不動。</div>`;
+  }
+
+  if (deposits.length > 0) {
+    const nat = res.bestNaturalOnly;
+    const best = res.bestOverall;
+    cardsEl.innerHTML = `
+      <div class="rec-card">
+        <div class="kpi-label">僅用自然到期定存（零解約）</div>
+        <div class="tabular-nums" style="font-size: 1.15rem; font-weight: 700;">可轉存 ${fmtTWD(nat.investedInPromo)}</div>
+        <div class="text-muted" style="font-size: 0.78rem;">
+          符合門檻：${nat.meetsMin ? '<span class="text-success">是</span>' : '<span class="text-error">未達最低門檻</span>'}<br>
+          優利總息：${fmtTWD(nat.promoInterest)}｜淨多賺：<strong class="${nat.totalNetAdvantage >= 0 ? 'text-success' : 'text-error'}">${nat.totalNetAdvantage >= 0 ? '+' : ''}${fmtTWD(nat.totalNetAdvantage)}</strong>
+        </div>
+      </div>
+      <div class="rec-card ${res.recommendationMode !== 'hold_all' ? 'best' : ''}">
+        <div class="kpi-label">最佳建議組合（${res.recommendationMode === 'partial_break' ? '含部分解約' : res.recommendationMode === 'natural_only' ? '自然到期' : '維持原狀'}）</div>
+        <div class="tabular-nums" style="font-size: 1.15rem; font-weight: 700;">${
+          res.recommendationMode === 'hold_all' ? '維持原定存不動' : `轉存 ${fmtTWD(best.investedInPromo)}`
+        }</div>
+        <div class="text-muted" style="font-size: 0.78rem;">
+          解約筆數：${best.earlyItems.length} 筆（解約損失 ${fmtTWD(best.totalEarlyLoss)}）<br>
+          同期間淨效益：<strong class="${best.totalNetAdvantage > 0 ? 'text-success' : 'text-muted'}">${best.totalNetAdvantage > 0 ? '+' : ''}${fmtTWD(best.totalNetAdvantage)}</strong>
+        </div>
+      </div>
+      <div class="rec-card">
+        <div class="kpi-label">方案條件摘要</div>
+        <div class="tabular-nums" style="font-size: 1.05rem; font-weight: 700;">${res.promoRate}% / ${res.promoTermMonths} 個月</div>
+        <div class="text-muted" style="font-size: 0.78rem;">
+          截止日：${res.promoDeadline}<br>
+          門檻 / 上限：${res.minAmount > 0 ? fmtTWD(res.minAmount) : '不限'} ～ ${res.maxAmount > 0 ? fmtTWD(res.maxAmount) : '不限'}
+        </div>
+      </div>
+    `;
+  }
+
+  // Natural Matured Table
+  const natEmpty = document.getElementById('promo-natural-empty');
+  const natWrap = document.getElementById('promo-natural-wrap');
+  const natTbody = document.getElementById('promo-natural-tbody');
+  if (res.naturalMatured.length === 0) {
+    natEmpty.classList.remove('hidden');
+    natWrap.classList.add('hidden');
+    natTbody.innerHTML = '';
+  } else {
+    natEmpty.classList.add('hidden');
+    natWrap.classList.remove('hidden');
+    natTbody.innerHTML = res.naturalMatured
+      .map(
+        (m) => `
+        <tr>
+          <td style="font-weight: 600;">${escapeHTML(m.deposit.name)}</td>
+          <td class="tabular-nums">${m.deposit.maturityDate}</td>
+          <td class="text-right tabular-nums"><span class="badge badge-success">提前 ${m.daysToDeadline} 天</span></td>
+          <td class="text-right tabular-nums">${fmtTWD(m.availableCash)}</td>
+          <td class="text-right tabular-nums text-success">${fmtTWD(m.promoInterest)}</td>
+          <td class="text-right tabular-nums text-success" style="font-weight: 700;">+${fmtTWD(m.netAdvantage)}</td>
+        </tr>
+      `
+      )
+      .join('');
+  }
+
+  // Early Candidates Table
+  const earlyEmpty = document.getElementById('promo-early-empty');
+  const earlyWrap = document.getElementById('promo-early-wrap');
+  const earlyTbody = document.getElementById('promo-early-tbody');
+  if (res.earlyCandidates.length === 0) {
+    earlyEmpty.classList.remove('hidden');
+    earlyWrap.classList.add('hidden');
+    earlyTbody.innerHTML = '';
+  } else {
+    earlyEmpty.classList.add('hidden');
+    earlyWrap.classList.remove('hidden');
+    const selectedEarlyIds = new Set(res.bestOverall.earlyItems.map((x) => x.deposit.id));
+    earlyTbody.innerHTML = res.earlyCandidates
+      .map((c) => {
+        const isPicked = res.recommendationMode === 'partial_break' && selectedEarlyIds.has(c.deposit.id);
+        return `
+          <tr>
+            <td>
+              <div style="font-weight: 600;">${escapeHTML(c.deposit.name)}</div>
+              <div class="text-muted" style="font-size: 0.75rem;">原利率 ${c.deposit.annualRate}%・存滿 ${c.evaluation.fullMonths} 月</div>
+            </td>
+            <td class="tabular-nums">
+              <div>${c.deposit.maturityDate}</div>
+              <div class="text-muted" style="font-size: 0.75rem;">晚截止日 ${c.daysAfterDeadline} 天</div>
+            </td>
+            <td class="text-right tabular-nums">${fmtTWD(c.availableCash)}</td>
+            <td class="text-right tabular-nums text-error">-${fmtTWD(c.earlyLoss)}</td>
+            <td class="text-right tabular-nums text-success">${fmtTWD(c.promoInterest)}</td>
+            <td class="text-right tabular-nums ${c.netAdvantage > 0 ? 'text-success' : 'text-error'}" style="font-weight: 700;">
+              ${c.netAdvantage > 0 ? '+' : ''}${fmtTWD(c.netAdvantage)}
+            </td>
+            <td class="text-right">
+              ${
+                isPicked
+                  ? '<span class="badge badge-primary">推薦解約轉存</span>'
+                  : c.worthBreaking
+                  ? '<span class="badge badge-success">單筆划算（未選入/超額）</span>'
+                  : '<span class="badge badge-error">解約不划算</span>'
+              }
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+}
+
 function refreshAll() {
   renderKPIs();
   renderMaturityBanner();
@@ -538,20 +685,41 @@ function refreshAll() {
   if (activeTab === 'monthly') renderMonthlyTab();
   if (activeTab === 'withdraw') renderWithdrawTab();
   if (activeTab === 'reminders') renderRemindersTab();
+  if (activeTab === 'promo') renderPromoTab();
 }
 
 // Bootstrap
 document.addEventListener('DOMContentLoaded', () => {
   const today = getTodayStr();
+  const plus14 = new Date(Date.now() + 14 * 86400000);
+  const deadlineDefault = `${plus14.getFullYear()}-${String(plus14.getMonth() + 1).padStart(2, '0')}-${String(plus14.getDate()).padStart(2, '0')}`;
   document.getElementById('inp-date').value = today;
   document.getElementById('inp-query-month').value = today.slice(0, 7);
   document.getElementById('inp-withdraw-date').value = today;
+  document.getElementById('inp-promo-switch-date').value = today;
+  document.getElementById('inp-promo-deadline').value = deadlineDefault;
   renderBankOptions('', '004');
 
   loadInitialState();
   updateSinglePreview();
   refreshAll();
   triggerBrowserNotifications();
+
+  // Promo reactive inputs
+  [
+    'inp-promo-name',
+    'inp-promo-deadline',
+    'inp-promo-switch-date',
+    'inp-promo-rate',
+    'inp-promo-term',
+    'inp-promo-reinvest',
+    'inp-promo-min',
+    'inp-promo-max',
+    'inp-promo-rule',
+  ].forEach((id) => {
+    document.getElementById(id).addEventListener('input', renderPromoTab);
+    document.getElementById(id).addEventListener('change', renderPromoTab);
+  });
 
   // Register Service Worker for offline PWA
   if ('serviceWorker' in navigator) {

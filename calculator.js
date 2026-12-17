@@ -589,3 +589,293 @@ export function findOptimalWithdrawals(
     recommendations,
   };
 }
+
+/**
+ * 評估「限時優利定存方案」：
+ * 1. 檢查現有定存是否來得及在方案截止日前自然到期（零解約損失）
+ * 2. 針對來不及自然到期的定存，計算提前解約轉存優利方案的「同期間淨損益 (netAdvantage)」
+ * 3. 綜合找出最划算的承作組合（只用自然到期 / 部分解約轉存 / 維持原定存不動）
+ */
+export function evaluatePromoDepositOpportunity(deposits, promoConfig) {
+  const {
+    promoName = '優利定存專案',
+    promoDeadline,
+    switchDate,
+    promoRate = 2.0,
+    promoTermMonths = 6,
+    minAmount = 0,
+    maxAmount = 0,
+    reinvestRate = 1.6,
+    rateRule = 'board_80',
+    boardRates = DEFAULT_BOARD_RATES,
+  } = promoConfig;
+
+  const deadlineDate = parseDateUTC(promoDeadline);
+  const opDate = parseDateUTC(switchDate);
+  const months = Math.max(1, Math.floor(Number(promoTermMonths) || 1));
+  const pRate = Number(promoRate) || 0;
+  const rRate = Number(reinvestRate) || 0;
+  const minTarget = Math.max(0, Math.round(Number(minAmount) || 0));
+  const maxCap = Math.max(0, Math.round(Number(maxAmount) || 0));
+
+  const naturalMatured = [];
+  const earlyCandidates = [];
+  const ineligible = [];
+
+  for (const dep of deposits) {
+    const summary = calculateDepositSummary(dep);
+    const matDate = parseDateUTC(summary.maturityDate);
+    const daysToDeadline = diffDaysUTC(matDate, deadlineDate); // >= 0 表示截止日前（含當日）到期
+
+    if (matDate <= deadlineDate) {
+      // 來得及自然到期
+      const effectiveStart = matDate > opDate ? matDate : opDate;
+      const availableCash =
+        summary.type === DEPOSIT_TYPES.MONTHLY_INTEREST
+          ? summary.principal +
+            (matDate > opDate ? summary.schedule[summary.schedule.length - 1].interest : 0)
+          : summary.maturityTotal;
+
+      const promoInterest = Math.round(
+        availableCash * (Math.pow(1 + pRate / 100 / 12, months) - 1)
+      );
+      const promoEnd = addMonthsUTC(effectiveStart, months);
+      const promoDays = Math.max(1, diffDaysUTC(effectiveStart, promoEnd));
+      const baselineInterest = Math.round(
+        availableCash * (rRate / 100) * (promoDays / 365)
+      );
+      const netAdvantage = promoInterest - baselineInterest;
+
+      naturalMatured.push({
+        deposit: summary,
+        daysToDeadline,
+        availableCash,
+        promoInterest,
+        baselineInterest,
+        netAdvantage,
+        earlyLoss: 0,
+      });
+    } else {
+      // 來不及自然到期，評估提前解約轉存
+      const ev = evaluateEarlyWithdrawal(dep, switchDate, { rateRule, boardRates });
+      if (!ev.eligible) {
+        ineligible.push({
+          deposit: summary,
+          daysAfterDeadline: diffDaysUTC(deadlineDate, matDate),
+          reason: ev.reason,
+        });
+        continue;
+      }
+
+      const cashOut = ev.netCashReceived;
+      const promoEnd = addMonthsUTC(opDate, months);
+      const origEnd = matDate;
+      const horizonEnd = promoEnd > origEnd ? promoEnd : origEnd;
+
+      // 路線 A：維持原定存不動至 horizonEnd
+      const origBasePrincipal =
+        summary.type === DEPOSIT_TYPES.INSTALLMENT ? ev.investedPrincipal : summary.principal;
+      const origKeepInterest =
+        summary.type === DEPOSIT_TYPES.INSTALLMENT
+          ? Math.round(
+              origBasePrincipal *
+                (summary.annualRate / 100) *
+                (diffDaysUTC(parseDateUTC(summary.startDate), origEnd) / 365)
+            )
+          : summary.totalInterest;
+      const origMaturityTotal = origBasePrincipal + origKeepInterest;
+      const daysAfterOrig = Math.max(0, diffDaysUTC(origEnd, horizonEnd));
+      const origReinvest = Math.round(
+        origMaturityTotal * (rRate / 100) * (daysAfterOrig / 365)
+      );
+      const keepFinalValue = origMaturityTotal + origReinvest;
+
+      // 路線 B：於 switchDate 解約並將實得現金轉存優利方案至 horizonEnd
+      const promoInterest = Math.round(
+        cashOut * (Math.pow(1 + pRate / 100 / 12, months) - 1)
+      );
+      const promoEndTotal = cashOut + promoInterest;
+      const daysAfterPromo = Math.max(0, diffDaysUTC(promoEnd, horizonEnd));
+      const promoReinvest = Math.round(
+        promoEndTotal * (rRate / 100) * (daysAfterPromo / 365)
+      );
+      const switchFinalValue = ev.paidInterestSoFar + promoEndTotal + promoReinvest;
+
+      const netAdvantage = switchFinalValue - keepFinalValue;
+
+      earlyCandidates.push({
+        deposit: summary,
+        daysAfterDeadline: diffDaysUTC(deadlineDate, matDate),
+        evaluation: ev,
+        availableCash: cashOut,
+        earlyLoss: ev.interestLossVsMaturity,
+        promoInterest,
+        keepFinalValue,
+        switchFinalValue,
+        netAdvantage,
+        worthBreaking: netAdvantage > 0,
+      });
+    }
+  }
+
+  naturalMatured.sort((a, b) => a.deposit.maturityDate.localeCompare(b.deposit.maturityDate));
+  earlyCandidates.sort((a, b) => b.netAdvantage - a.netAdvantage);
+
+  const naturalTotalCash = naturalMatured.reduce((s, item) => s + item.availableCash, 0);
+
+  // 評估單純使用自然到期定存 vs 搭配部分解約的整體最佳策略
+  const evalCombo = (natItems, earlyItems) => {
+    const rawCash =
+      natItems.reduce((s, i) => s + i.availableCash, 0) +
+      earlyItems.reduce((s, i) => s + i.availableCash, 0);
+    if (rawCash === 0) {
+      return {
+        natItems,
+        earlyItems,
+        rawCash: 0,
+        investedInPromo: 0,
+        totalEarlyLoss: 0,
+        promoInterest: 0,
+        totalNetAdvantage: 0,
+        meetsMin: minTarget === 0,
+      };
+    }
+
+    const investedInPromo = maxCap > 0 ? Math.min(rawCash, maxCap) : rawCash;
+    const scale = rawCash > 0 ? investedInPromo / rawCash : 0;
+
+    // 若超過上限，超額部分僅能以基準利率計算，先扣除超額部分的利差損失
+    const natAdv = natItems.reduce((s, i) => s + i.netAdvantage * scale, 0);
+    const earlyAdv = earlyItems.reduce((s, i) => {
+      // 超額未投入優利的部分，僅獲得基準利率而非優利利率
+      const unusedCash = i.availableCash * (1 - scale);
+      const promoDays = Math.max(1, diffDaysUTC(opDate, addMonthsUTC(opDate, months)));
+      const lostPromoSpread =
+        unusedCash > 0
+          ? i.promoInterest * (1 - scale) -
+            Math.round(unusedCash * (rRate / 100) * (promoDays / 365))
+          : 0;
+      return s + (i.netAdvantage - lostPromoSpread);
+    }, 0);
+
+    const promoInterest = Math.round(
+      investedInPromo * (Math.pow(1 + pRate / 100 / 12, months) - 1)
+    );
+    const totalEarlyLoss = earlyItems.reduce((s, i) => s + i.earlyLoss, 0);
+
+    return {
+      natItems,
+      earlyItems,
+      rawCash,
+      investedInPromo,
+      totalEarlyLoss,
+      promoInterest,
+      totalNetAdvantage: Math.round(natAdv + earlyAdv),
+      meetsMin: investedInPromo >= minTarget,
+    };
+  };
+
+  // 1) 僅用自然到期（盡量貼近上限）
+  let bestNaturalOnly = evalCombo([], []);
+  if (naturalMatured.length > 0) {
+    if (maxCap > 0 && naturalTotalCash > maxCap && naturalMatured.length <= 16) {
+      let best = null;
+      const n = naturalMatured.length;
+      for (let mask = 1; mask < 1 << n; mask++) {
+        const picked = [];
+        for (let i = 0; i < n; i++) {
+          if (mask & (1 << i)) picked.push(naturalMatured[i]);
+        }
+        const res = evalCombo(picked, []);
+        if (
+          !best ||
+          (res.meetsMin && !best.meetsMin) ||
+          (res.meetsMin === best.meetsMin && res.totalNetAdvantage > best.totalNetAdvantage)
+        ) {
+          best = res;
+        }
+      }
+      bestNaturalOnly = best;
+    } else {
+      bestNaturalOnly = evalCombo(naturalMatured, []);
+    }
+  }
+
+  // 2) 允許自然到期 + 部分提前解約
+  let bestOverall = bestNaturalOnly;
+  const allCombined = [
+    ...naturalMatured.map((x) => ({ kind: 'nat', item: x })),
+    ...earlyCandidates.map((x) => ({ kind: 'early', item: x })),
+  ];
+
+  if (allCombined.length > 0 && allCombined.length <= 16) {
+    const n = allCombined.length;
+    for (let mask = 1; mask < 1 << n; mask++) {
+      const natPicked = [];
+      const earlyPicked = [];
+      for (let i = 0; i < n; i++) {
+        if (mask & (1 << i)) {
+          if (allCombined[i].kind === 'nat') natPicked.push(allCombined[i].item);
+          else earlyPicked.push(allCombined[i].item);
+        }
+      }
+      const res = evalCombo(natPicked, earlyPicked);
+      if (
+        (res.meetsMin && !bestOverall.meetsMin) ||
+        (res.meetsMin === bestOverall.meetsMin &&
+          (res.totalNetAdvantage > bestOverall.totalNetAdvantage ||
+            (res.totalNetAdvantage === bestOverall.totalNetAdvantage &&
+              res.earlyItems.length < bestOverall.earlyItems.length)))
+      ) {
+        bestOverall = res;
+      }
+    }
+  } else if (earlyCandidates.length > 0) {
+    // 大筆數啟發式：先全拿自然到期，再依序加入正淨效益的提前解約筆數
+    const natPicked = [...naturalMatured];
+    const earlyPicked = [];
+    let currentCash = naturalTotalCash;
+    for (const cand of earlyCandidates) {
+      if (maxCap > 0 && currentCash >= maxCap) break;
+      if (cand.netAdvantage > 0 || (minTarget > 0 && currentCash < minTarget)) {
+        earlyPicked.push(cand);
+        currentCash += cand.availableCash;
+      }
+    }
+    const heuristicRes = evalCombo(natPicked, earlyPicked);
+    if (
+      (heuristicRes.meetsMin && !bestOverall.meetsMin) ||
+      (heuristicRes.meetsMin === bestOverall.meetsMin &&
+        heuristicRes.totalNetAdvantage > bestOverall.totalNetAdvantage)
+    ) {
+      bestOverall = heuristicRes;
+    }
+  }
+
+  let recommendationMode = 'hold_all';
+  if (bestOverall.meetsMin && bestOverall.totalNetAdvantage > 0) {
+    recommendationMode =
+      bestOverall.earlyItems.length > 0 ? 'partial_break' : 'natural_only';
+  } else if (bestNaturalOnly.meetsMin && bestNaturalOnly.totalNetAdvantage >= 0 && bestNaturalOnly.investedInPromo > 0) {
+    recommendationMode = 'natural_only';
+    bestOverall = bestNaturalOnly;
+  }
+
+  return {
+    promoName,
+    promoDeadline,
+    switchDate,
+    promoRate: pRate,
+    promoTermMonths: months,
+    minAmount: minTarget,
+    maxAmount: maxCap,
+    reinvestRate: rRate,
+    naturalMatured,
+    earlyCandidates,
+    ineligible,
+    naturalTotalCash,
+    bestNaturalOnly,
+    bestOverall,
+    recommendationMode, // 'natural_only' | 'partial_break' | 'hold_all'
+  };
+}

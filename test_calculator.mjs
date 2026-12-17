@@ -7,6 +7,7 @@ import {
   evaluateEarlyWithdrawal,
   findOptimalWithdrawals,
   resolveDepositDates,
+  evaluatePromoDepositOpportunity,
 } from './calculator.js';
 import {
   encryptVaultData,
@@ -258,4 +259,67 @@ test('到息日（到期日）模式：可由到息日與存期反推起息日�
   assert.equal(summary.startDate, '2026-12-31');
   assert.equal(summary.maturityDate, '2027-12-31');
   assert.equal(summary.totalInterest, 1713);
+});
+
+test('優利定存評估：截止日前自然到期直接轉存、來不及到期時精算部分解約是否划算', () => {
+  const deposits = [
+    {
+      id: 'nat1',
+      name: '年底前到期定存',
+      principal: 150000,
+      annualRate: 1.4,
+      termMonths: 6,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-06-22', // 到期日 2026-12-22 <= 2026-12-31
+    },
+    {
+      id: 'brk_good',
+      name: '低利短存（快滿期）',
+      principal: 200000,
+      annualRate: 1.1,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-02-01', // 已存 10 個月，只剩 2 個月，且利率低
+    },
+    {
+      id: 'brk_bad',
+      name: '高利剛存定存',
+      principal: 200000,
+      annualRate: 1.9,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-12-01', // 未滿 1 個月解約 0 息，且原本利率高
+    },
+  ];
+
+  // 情境 1：優利 3.0% 6個月，門檻 10 萬、上限 40 萬 -> 自然到期 + brk_good 部分解約更划算
+  const res1 = evaluatePromoDepositOpportunity(deposits, {
+    promoName: '高利專案 3%',
+    promoDeadline: '2026-12-31',
+    switchDate: '2026-12-17',
+    promoRate: 3.0,
+    promoTermMonths: 6,
+    minAmount: 100000,
+    maxAmount: 400000,
+    reinvestRate: 1.5,
+  });
+
+  assert.equal(res1.naturalMatured.length, 1);
+  assert.equal(res1.naturalMatured[0].deposit.id, 'nat1');
+  assert.equal(res1.earlyCandidates.length, 2);
+  assert.equal(res1.recommendationMode, 'partial_break');
+  assert.ok(res1.bestOverall.totalNetAdvantage > res1.bestNaturalOnly.totalNetAdvantage);
+  const pickedEarlyIds = res1.bestOverall.earlyItems.map((e) => e.deposit.id);
+  assert.deepEqual(pickedEarlyIds, ['brk_good']);
+
+  // 情境 2：優利僅 1.55% 6個月，且只看高利剛存那筆 -> 不建議解約
+  const res2 = evaluatePromoDepositOpportunity([deposits[2]], {
+    promoDeadline: '2026-12-31',
+    switchDate: '2026-12-17',
+    promoRate: 1.55,
+    promoTermMonths: 6,
+    reinvestRate: 1.5,
+  });
+  assert.equal(res2.recommendationMode, 'hold_all');
+  assert.equal(res2.earlyCandidates[0].worthBreaking, false);
 });

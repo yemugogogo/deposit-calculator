@@ -91,6 +91,7 @@
       <button data-tab="monthly" class="tab-btn" role="tab">2. 某月利息查詢</button>
       <button data-tab="withdraw" class="tab-btn" role="tab">3. 解定存最適配試算</button>
       <button data-tab="reminders" class="tab-btn" role="tab">4. 到期提醒與隱私同步</button>
+      <button data-tab="promo" class="tab-btn" role="tab">5. 優利轉存划算試算</button>
     </nav>
 
     <!-- TAB 1: Manage -->
@@ -421,6 +422,121 @@
             <button id="btn-import-sync" type="button" class="btn btn-primary" style="padding: 7px 14px; font-size: 0.82rem;">解密並匯入同步碼</button>
             <span id="sync-feedback" style="font-size: 0.78rem;"></span>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: Promo Deposit & Partial Break Evaluation -->
+    <section id="panel-promo" class="tab-panel stack hidden">
+      <div class="card">
+        <h2 style="margin: 0; font-size: 1rem;">限時優利定存轉存與部分解約試算</h2>
+        <p class="text-muted" style="margin: 4px 0 14px; font-size: 0.78rem;">
+          輸入目標優利方案條件，系統將自動檢查手上定存是否來得及在截止日前自然到期，並精算「部分解約轉存」與「維持原定存」在同期間下的淨損益（含到期後再投資比較）。
+        </p>
+
+        <div class="grid-3" style="margin-bottom: 12px;">
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-promo-name" class="form-label">優利方案名稱（選填）</label>
+            <input id="inp-promo-name" type="text" class="form-control" value="2.2% 限時優利專案" placeholder="例如：將來銀行 2.2% 6個月" />
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-promo-deadline" class="form-label">方案申請 / 存入截止日</label>
+            <input id="inp-promo-deadline" type="date" class="form-control tabular-nums" />
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-promo-switch-date" class="form-label">預計解約 / 轉存日</label>
+            <input id="inp-promo-switch-date" type="date" class="form-control tabular-nums" />
+          </div>
+        </div>
+
+        <div class="grid-3" style="margin-bottom: 12px;">
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-promo-rate" class="form-label">方案優利年利率 (%)</label>
+            <input id="inp-promo-rate" type="number" class="form-control tabular-nums" min="0.01" max="20" step="0.01" value="2.20" />
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-promo-term" class="form-label">方案存期 (月數)</label>
+            <input id="inp-promo-term" type="number" class="form-control tabular-nums" min="1" max="60" value="6" />
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-promo-reinvest" class="form-label">到期後再投資基準年率 (%)</label>
+            <input id="inp-promo-reinvest" type="number" class="form-control tabular-nums" min="0" max="20" step="0.05" value="1.60" />
+          </div>
+        </div>
+
+        <div class="grid-3" style="margin-bottom: 14px;">
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-promo-min" class="form-label">最低承作門檻 (NT$，0 表示不限)</label>
+            <input id="inp-promo-min" type="number" class="form-control tabular-nums" min="0" step="10000" value="100000" />
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-promo-max" class="form-label">最高承作上限 (NT$，0 表示不限)</label>
+            <input id="inp-promo-max" type="number" class="form-control tabular-nums" min="0" step="10000" value="500000" />
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-promo-rule" class="form-label">提前解約計息規則</label>
+            <select id="inp-promo-rule" class="form-control">
+              <option value="board_80">依實際存期對應牌告利率 8 折（銀行標準）</option>
+              <option value="original_80">依原約定利率 8 折簡算</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Recommendation Summary -->
+        <div id="promo-verdict-banner" class="alert-banner" style="margin-bottom: 14px;"></div>
+        <div id="promo-summary-cards" class="grid-3"></div>
+      </div>
+
+      <!-- Natural Matured (On Time) -->
+      <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;">
+          <h3 style="margin: 0; font-size: 0.95rem;">✅ 截止日前來得及自然到期（零解約損失）</h3>
+          <span class="text-muted" style="font-size: 0.75rem;">到期日 ≤ 方案截止日，到期後可直接轉存</span>
+        </div>
+        <div id="promo-natural-empty" class="hidden text-muted" style="padding: 16px 0; font-size: 0.85rem;">
+          目前沒有在方案截止日前自然到期的定存。
+        </div>
+        <div id="promo-natural-wrap" class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>定存名稱</th>
+                <th>到期日</th>
+                <th class="text-right">距截止日緩衝</th>
+                <th class="text-right">可轉存金額</th>
+                <th class="text-right">優利期間利息</th>
+                <th class="text-right">較基準多賺</th>
+              </tr>
+            </thead>
+            <tbody id="promo-natural-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Early Break Candidates -->
+      <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;">
+          <h3 style="margin: 0; font-size: 0.95rem;">⚖️ 截止日前來不及到期（提前解約轉存損益評估）</h3>
+          <span class="text-muted" style="font-size: 0.75rem;">同期間淨損益 &gt; 0 表示提前解約轉存比維持原定存更划算</span>
+        </div>
+        <div id="promo-early-empty" class="hidden text-muted" style="padding: 16px 0; font-size: 0.85rem;">
+          所有定存皆已來得及自然到期，無須評估提前解約！
+        </div>
+        <div id="promo-early-wrap" class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>定存名稱</th>
+                <th>原到期日（晚於截止日）</th>
+                <th class="text-right">解約實得現金</th>
+                <th class="text-right">解約放棄原息</th>
+                <th class="text-right">優利可得利息</th>
+                <th class="text-right">同期間淨損益</th>
+                <th class="text-right">評估結論</th>
+              </tr>
+            </thead>
+            <tbody id="promo-early-tbody"></tbody>
+          </table>
         </div>
       </div>
     </section>
