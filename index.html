@@ -92,6 +92,7 @@
       <button data-tab="withdraw" class="tab-btn" role="tab">3. 解定存最適配試算</button>
       <button data-tab="reminders" class="tab-btn" role="tab">4. 到期提醒與隱私同步</button>
       <button data-tab="promo" class="tab-btn" role="tab">5. 優利轉存划算試算</button>
+      <button data-tab="joint" class="tab-btn" role="tab">6. 資金與優利聯合排程</button>
     </nav>
 
     <!-- TAB 1: Manage -->
@@ -536,6 +537,79 @@
               </tr>
             </thead>
             <tbody id="promo-early-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: Joint Multi-Period Cashflow & Promo Optimizer -->
+    <section id="panel-joint" class="tab-panel stack hidden">
+      <div class="card">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;">
+          <div>
+            <h2 style="margin: 0; font-size: 1rem;">多期用錢需求 × 優利定存聯合排程（當次試算不保存）</h2>
+            <p class="text-muted" style="margin: 4px 0 0; font-size: 0.78rem;">
+              同時考量多筆已知用款日期與多個優利方案，自動推算最佳解約日（含滿整月階梯門檻）與剩餘資金投入優利時機，最大化期末總資產。
+            </p>
+          </div>
+          <button id="btn-run-joint" type="button" class="btn btn-primary" style="padding: 8px 16px; font-size: 0.85rem;">
+            ⚡ 執行聯合排程試算
+          </button>
+        </div>
+
+        <div class="grid-2" style="margin-bottom: 14px;">
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-joint-reinvest" class="form-label">閒置 / 到期後再投資基準年率 (%)</label>
+            <input id="inp-joint-reinvest" type="number" class="form-control tabular-nums" min="0" max="20" step="0.05" value="1.60" />
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-joint-rule" class="form-label">提前解約計息規則</label>
+            <select id="inp-joint-rule" class="form-control">
+              <option value="board_80">依實際存期對應牌告利率 8 折（銀行標準）</option>
+              <option value="original_80">依原約定利率 8 折簡算</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-2" style="gap: 16px;">
+          <!-- Cash Needs Builder -->
+          <div class="preview-box" style="margin: 0; padding: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <strong style="font-size: 0.88rem;">💸 已知用錢需求清單</strong>
+              <button id="btn-add-need" type="button" class="btn btn-sm">+ 新增用款</button>
+            </div>
+            <div id="joint-needs-list" class="stack" style="gap: 8px;"></div>
+          </div>
+
+          <!-- Promo Plans Builder -->
+          <div class="preview-box" style="margin: 0; padding: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <strong style="font-size: 0.88rem;">✨ 已知優利定存方案</strong>
+              <button id="btn-add-promo-plan" type="button" class="btn btn-sm">+ 新增方案</button>
+            </div>
+            <div id="joint-promos-list" class="stack" style="gap: 8px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Joint Optimization Result -->
+      <div class="card">
+        <div id="joint-verdict-banner" class="alert-banner" style="margin-bottom: 14px;"></div>
+        <div id="joint-summary-cards" class="grid-3" style="margin-bottom: 16px;"></div>
+
+        <h3 style="margin: 0 0 10px; font-size: 0.95rem;">📅 建議行動與資金水位時間軸</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th>行動 / 事件</th>
+                <th class="text-right">現金流變動</th>
+                <th class="text-right">操作後現金池</th>
+                <th>說明</th>
+              </tr>
+            </thead>
+            <tbody id="joint-timeline-tbody"></tbody>
           </table>
         </div>
       </div>

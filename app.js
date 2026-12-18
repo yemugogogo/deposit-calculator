@@ -22,6 +22,9 @@ import {
   filterBanks,
   findBankByCode,
 } from './banks.js';
+import {
+  solveJointCashflowAndPromo,
+} from './planner.js';
 
 const STORAGE_PLAIN_KEY = 'twd_fixed_deposits_v1';
 const STORAGE_VAULT_KEY = 'twd_fixed_deposits_vault_v1';
@@ -111,6 +114,7 @@ function switchTab(tabName) {
   if (tabName === 'withdraw') renderWithdrawTab();
   if (tabName === 'reminders') renderRemindersTab();
   if (tabName === 'promo') renderPromoTab();
+  if (tabName === 'joint') renderJointTab();
 }
 
 function updateSinglePreview() {
@@ -677,6 +681,180 @@ function renderPromoTab() {
   }
 }
 
+let jointNeeds = [
+  { id: 'n1', name: '年前資金需求', date: '2026-12-28', amount: 200000 },
+  { id: 'n2', name: '春季繳款需求', date: '2027-02-01', amount: 250000 },
+];
+
+let jointPromos = [
+  {
+    id: 'p1',
+    name: '新春優利 2.8%',
+    startDate: '2026-12-18',
+    deadline: '2027-01-10',
+    rate: 2.8,
+    termMonths: 6,
+    minAmount: 100000,
+    maxAmount: 500000,
+  },
+];
+
+function renderJointNeeds() {
+  const wrap = document.getElementById('joint-needs-list');
+  if (jointNeeds.length === 0) {
+    wrap.innerHTML = '<div class="text-muted" style="font-size: 0.78rem;">尚無用錢需求（僅評估優利方案調度）。</div>';
+    return;
+  }
+  wrap.innerHTML = jointNeeds
+    .map(
+      (n, idx) => `
+      <div style="display: grid; grid-template-columns: 1fr 130px 110px auto; gap: 6px; align-items: center;">
+        <input type="text" data-need-idx="${idx}" data-field="name" class="form-control" style="padding: 5px 8px; font-size: 0.8rem;" value="${escapeHTML(n.name)}" placeholder="用款名稱" />
+        <input type="date" data-need-idx="${idx}" data-field="date" class="form-control tabular-nums" style="padding: 5px 6px; font-size: 0.8rem;" value="${n.date}" />
+        <input type="number" data-need-idx="${idx}" data-field="amount" class="form-control tabular-nums" style="padding: 5px 6px; font-size: 0.8rem;" min="1000" step="10000" value="${n.amount}" />
+        <button type="button" data-del-need="${idx}" class="btn btn-sm btn-danger" title="移除">✕</button>
+      </div>
+    `
+    )
+    .join('');
+}
+
+function renderJointPromos() {
+  const wrap = document.getElementById('joint-promos-list');
+  if (jointPromos.length === 0) {
+    wrap.innerHTML = '<div class="text-muted" style="font-size: 0.78rem;">尚無優利方案（僅排程用錢需求）。</div>';
+    return;
+  }
+  wrap.innerHTML = jointPromos
+    .map(
+      (p, idx) => `
+      <div class="card" style="padding: 8px 10px; box-shadow: none;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px;">
+          <input type="text" data-promo-idx="${idx}" data-field="name" class="form-control" style="padding: 4px 8px; font-size: 0.8rem; font-weight: 600;" value="${escapeHTML(p.name)}" placeholder="方案名稱" />
+          <button type="button" data-del-promo="${idx}" class="btn btn-sm btn-danger" title="移除">✕</button>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; font-size: 0.75rem;">
+          <label>開放起日<input type="date" data-promo-idx="${idx}" data-field="startDate" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.startDate}" /></label>
+          <label>截止日<input type="date" data-promo-idx="${idx}" data-field="deadline" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.deadline}" /></label>
+          <label>年利率 (%)<input type="number" step="0.01" min="0.01" data-promo-idx="${idx}" data-field="rate" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.rate}" /></label>
+          <label>存期 (月)<input type="number" min="1" max="60" data-promo-idx="${idx}" data-field="termMonths" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.termMonths}" /></label>
+          <label>最低門檻<input type="number" min="0" step="10000" data-promo-idx="${idx}" data-field="minAmount" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.minAmount}" /></label>
+          <label>最高上限 (0=不限)<input type="number" min="0" step="10000" data-promo-idx="${idx}" data-field="maxAmount" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.maxAmount}" /></label>
+        </div>
+      </div>
+    `
+    )
+    .join('');
+}
+
+function renderJointTab() {
+  renderJointNeeds();
+  renderJointPromos();
+
+  const planStartDate = getTodayStr();
+  const reinvestRate = Number(document.getElementById('inp-joint-reinvest').value) || 0;
+  const rateRule = document.getElementById('inp-joint-rule').value;
+
+  const result = solveJointCashflowAndPromo(deposits, jointNeeds, jointPromos, {
+    planStartDate,
+    reinvestRate,
+    rateRule,
+  });
+
+  const banner = document.getElementById('joint-verdict-banner');
+  const cardsEl = document.getElementById('joint-summary-cards');
+  const tbody = document.getElementById('joint-timeline-tbody');
+
+  const best = result.best;
+  const breakEntries = Object.entries(best.breakMap);
+
+  if (deposits.length === 0) {
+    banner.className = 'alert-banner';
+    banner.textContent = '目前尚無定存資料，請先於「1. 定存清單與新增」加入定存。';
+    cardsEl.innerHTML = '';
+    tbody.innerHTML = '';
+    return;
+  }
+
+  if (!best.feasible) {
+    banner.className = 'alert-banner error';
+    banner.innerHTML = `<div><strong>⚠️ 現有定存總額不足以支應所有用錢需求！</strong>即使提前解約仍存在最大資金缺口 <strong>${fmtTWD(best.maxShortfall)}</strong>，請檢查用款日期或金額。</div>`;
+  } else if (breakEntries.length === 0) {
+    banner.className = 'alert-banner success';
+    banner.innerHTML = `<div><strong>✅ 最佳策略：無須提前解約！</strong>現有定存自然到期即可滿足全部用款需求，並可承作 <strong>${best.promoEntries.length}</strong> 次優利方案（較無優利方案期末多賺 <strong>+${fmtTWD(Math.max(0, result.netGainVsBaseline))}</strong>）。</div>`;
+  } else {
+    const breakText = breakEntries
+      .map(([id, dt]) => {
+        const dep = deposits.find((d) => d.id === id);
+        return `<strong>${dt}</strong> 解約「${escapeHTML(dep ? dep.name : id)}」`;
+      })
+      .join('；');
+    banner.className = 'alert-banner success';
+    banner.innerHTML = `<div><strong>💡 最佳聯合排程：</strong>建議 ${breakText}，即可滿足全部用款並把握優利方案（期末總資產 <strong>${fmtTWD(best.finalCashWealth)}</strong>，較不調度淨多賺 <strong class="text-success">+${fmtTWD(result.netGainVsBaseline)}</strong>）。</div>`;
+  }
+
+  cardsEl.innerHTML = `
+    <div class="rec-card best">
+      <div class="kpi-label">期末結算總資產（至 ${best.horizonDate}）</div>
+      <div class="tabular-nums" style="font-size: 1.2rem; font-weight: 700;">${fmtTWD(best.finalCashWealth)}</div>
+      <div class="text-muted" style="font-size: 0.78rem;">
+        含優利利息 <strong class="text-success">${fmtTWD(best.totalPromoInterest)}</strong>・閒置利息 ${fmtTWD(best.idleReinvestInterest)}
+      </div>
+    </div>
+    <div class="rec-card">
+      <div class="kpi-label">提前解約筆數與放棄利息</div>
+      <div class="tabular-nums" style="font-size: 1.2rem; font-weight: 700;">${breakEntries.length} 筆</div>
+      <div class="text-muted" style="font-size: 0.78rem;">
+        解約放棄原定存利息：<strong class="text-error">-${fmtTWD(best.totalEarlyLoss)}</strong>
+      </div>
+    </div>
+    <div class="rec-card">
+      <div class="kpi-label">優利方案承作總額</div>
+      <div class="tabular-nums" style="font-size: 1.2rem; font-weight: 700;">${fmtTWD(
+        best.promoEntries.reduce((s, e) => s + e.amount, 0)
+      )}</div>
+      <div class="text-muted" style="font-size: 0.78rem;">
+        共承作 ${best.promoEntries.length} 筆優利定存
+      </div>
+    </div>
+  `;
+
+  if (best.timeline.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" class="text-muted" style="text-align:center;">尚無排程事件</td></tr>';
+    return;
+  }
+
+  const typeBadge = (t) => {
+    if (t === 'early_break') return '<span class="badge badge-warning">提前解約</span>';
+    if (t === 'maturity') return '<span class="badge badge-success">自然到期</span>';
+    if (t === 'cash_need') return '<span class="badge badge-error">支付用款</span>';
+    if (t === 'promo_invest') return '<span class="badge badge-primary">轉存優利</span>';
+    if (t === 'promo_maturity') return '<span class="badge badge-success">優利到期</span>';
+    return '<span class="badge">月配息</span>';
+  };
+
+  tbody.innerHTML = best.timeline
+    .map(
+      (ev) => `
+      <tr>
+        <td class="tabular-nums" style="white-space: nowrap;">${ev.date}</td>
+        <td>
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            ${typeBadge(ev.type)}
+            <span style="font-weight: 600;">${escapeHTML(ev.title)}</span>
+          </div>
+        </td>
+        <td class="text-right tabular-nums ${ev.delta >= 0 ? 'text-success' : 'text-error'}" style="font-weight: 700; white-space: nowrap;">
+          ${ev.delta >= 0 ? '+' : ''}${fmtTWD(ev.delta)}
+        </td>
+        <td class="text-right tabular-nums" style="font-weight: 600; white-space: nowrap;">${fmtTWD(ev.cashAfter)}</td>
+        <td class="text-muted" style="font-size: 0.78rem;">${escapeHTML(ev.detail || '')}</td>
+      </tr>
+    `
+    )
+    .join('');
+}
+
 function refreshAll() {
   renderKPIs();
   renderMaturityBanner();
@@ -686,6 +864,7 @@ function refreshAll() {
   if (activeTab === 'withdraw') renderWithdrawTab();
   if (activeTab === 'reminders') renderRemindersTab();
   if (activeTab === 'promo') renderPromoTab();
+  if (activeTab === 'joint') renderJointTab();
 }
 
 // Bootstrap
@@ -704,6 +883,64 @@ document.addEventListener('DOMContentLoaded', () => {
   updateSinglePreview();
   refreshAll();
   triggerBrowserNotifications();
+
+  // Joint planner listeners
+  document.getElementById('btn-run-joint').addEventListener('click', renderJointTab);
+  document.getElementById('inp-joint-reinvest').addEventListener('input', renderJointTab);
+  document.getElementById('inp-joint-rule').addEventListener('change', renderJointTab);
+
+  document.getElementById('btn-add-need').addEventListener('click', () => {
+    jointNeeds.push({
+      id: 'n_' + Date.now().toString(36),
+      name: `用款 #${jointNeeds.length + 1}`,
+      date: getTodayStr(),
+      amount: 100000,
+    });
+    renderJointTab();
+  });
+
+  document.getElementById('btn-add-promo-plan').addEventListener('click', () => {
+    jointPromos.push({
+      id: 'p_' + Date.now().toString(36),
+      name: `優利方案 #${jointPromos.length + 1}`,
+      startDate: getTodayStr(),
+      deadline: deadlineDefault,
+      rate: 2.5,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 500000,
+    });
+    renderJointTab();
+  });
+
+  document.getElementById('joint-needs-list').addEventListener('input', (e) => {
+    const idx = e.target.dataset.needIdx;
+    const field = e.target.dataset.field;
+    if (idx === undefined || !field) return;
+    jointNeeds[Number(idx)][field] = field === 'amount' ? Number(e.target.value) : e.target.value;
+  });
+
+  document.getElementById('joint-needs-list').addEventListener('click', (e) => {
+    const del = e.target.closest('button[data-del-need]');
+    if (!del) return;
+    jointNeeds.splice(Number(del.dataset.delNeed), 1);
+    renderJointTab();
+  });
+
+  document.getElementById('joint-promos-list').addEventListener('input', (e) => {
+    const idx = e.target.dataset.promoIdx;
+    const field = e.target.dataset.field;
+    if (idx === undefined || !field) return;
+    const isNum = ['rate', 'termMonths', 'minAmount', 'maxAmount'].includes(field);
+    jointPromos[Number(idx)][field] = isNum ? Number(e.target.value) : e.target.value;
+  });
+
+  document.getElementById('joint-promos-list').addEventListener('click', (e) => {
+    const del = e.target.closest('button[data-del-promo]');
+    if (!del) return;
+    jointPromos.splice(Number(del.dataset.delPromo), 1);
+    renderJointTab();
+  });
 
   // Promo reactive inputs
   [

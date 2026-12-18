@@ -1,10 +1,11 @@
-const CACHE_NAME = 'twd-deposit-v4';
+const CACHE_NAME = 'twd-deposit-v5';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
   './calculator.js',
+  './planner.js',
   './banks.js',
   './crypto-vault.js',
   './reminders.js',

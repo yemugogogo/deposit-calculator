@@ -23,6 +23,10 @@ import {
   TAIWAN_BANKS,
   filterBanks,
 } from './banks.js';
+import {
+  getCandidateBreakDates,
+  solveJointCashflowAndPromo,
+} from './planner.js';
 
 test('整存整付：月複利與到期領息計算正確', () => {
   const dep = {
@@ -322,4 +326,70 @@ test('優利定存評估：截止日前自然到期直接轉存、來不及到�
   });
   assert.equal(res2.recommendationMode, 'hold_all');
   assert.equal(res2.earlyCandidates[0].worthBreaking, false);
+});
+
+test('資金與優利聯合排程：自動排程解約時點與優利轉存，並保留足夠現金支應後續多期用款', () => {
+  const deposits = [
+    {
+      id: 'd_mat',
+      name: '年底到期定存',
+      principal: 150000,
+      annualRate: 1.4,
+      termMonths: 6,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-06-22', // 到期 2026-12-22
+    },
+    {
+      id: 'd_mid',
+      name: '1月中到期定存',
+      principal: 300000,
+      annualRate: 1.7,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-01-15', // 到期 2027-01-15
+    },
+    {
+      id: 'd_long',
+      name: '低利長存',
+      principal: 200000,
+      annualRate: 1.2,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-09-10', // 2026-12-10 滿3M, 2027-03-10 滿6M
+    },
+  ];
+
+  const cashNeeds = [
+    { id: 'n1', name: '第一期用款', date: '2026-12-28', amount: 200000 },
+    { id: 'n2', name: '第二期用款', date: '2027-02-01', amount: 250000 },
+  ];
+
+  const promoPlans = [
+    {
+      id: 'p1',
+      name: '新春優利 3.0%',
+      startDate: '2026-12-18',
+      deadline: '2027-01-10',
+      rate: 3.0,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 400000,
+    },
+  ];
+
+  const candDates = getCandidateBreakDates(deposits[2], '2026-12-18', ['2026-12-28', '2027-01-10']);
+  assert.ok(candDates.includes('2026-12-18'));
+  assert.ok(candDates.includes('2026-12-28'));
+
+  const res = solveJointCashflowAndPromo(deposits, cashNeeds, promoPlans, {
+    planStartDate: '2026-12-18',
+    reinvestRate: 1.6,
+  });
+
+  assert.equal(res.best.feasible, true);
+  assert.equal(res.best.maxShortfall, 0);
+  // 必須有解約 d_long 來補足 12/28 的 20 萬用款（因為 12/22 只有 ~15.1萬），且不能因為轉存優利而讓 2/1 用款失敗
+  assert.ok(res.best.breakMap.d_long);
+  assert.ok(res.best.promoEntries.length >= 1);
+  assert.ok(res.best.finalCashWealth > res.baselineNoPromo.finalCashWealth);
 });
