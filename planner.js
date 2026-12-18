@@ -875,6 +875,12 @@ export function simulateJointSchedule(
         const targetBank = p.bankCode || '';
         const otherTargetBanks = getNewFundsTargetBanks(ev.date);
         const curYm = ev.date.slice(0, 7);
+        const getPromoAvail = (k) => {
+          const raw = bankPools.get(k) || 0;
+          const reservedInt = brokerage ? accruedInterestByBank.get(k) || 0 : 0;
+          return Math.max(0, raw - reservedInt);
+        };
+
         const eligibleKeys = Array.from(bankPools.keys())
           .filter((k) => {
             if ((bankPools.get(k) || 0) <= 0) return false;
@@ -896,14 +902,9 @@ export function simulateJointSchedule(
             }
             const aOtherTarget = otherTargetBanks.has(a) ? 1 : 0;
             const bOtherTarget = otherTargetBanks.has(b) ? 1 : 0;
-            return aOtherTarget - bOtherTarget;
+            if (aOtherTarget !== bOtherTarget) return aOtherTarget - bOtherTarget;
+            return getPromoAvail(b) - getPromoAvail(a);
           });
-
-        const getPromoAvail = (k) => {
-          const raw = bankPools.get(k) || 0;
-          const reservedInt = brokerage ? accruedInterestByBank.get(k) || 0 : 0;
-          return Math.max(0, raw - reservedInt);
-        };
 
         let eligibleSum = 0;
         for (const k of eligibleKeys) eligibleSum += getPromoAvail(k);

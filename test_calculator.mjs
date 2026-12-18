@@ -937,6 +937,40 @@ test('單一銀行匯款金額上限檢查：定存尚未解約且活存僅 50,0
   assert.ok(from004.every((t) => t.amount <= 50000));
 });
 
+test('優利資金來源排序：大額活存銀行優先撥款，避免浪費零星小額（如 NT$ 71）銀行的免手續費次數', () => {
+  const promos = [
+    {
+      id: 'p_antai',
+      name: '安泰優利 2.5%',
+      bankCode: '816',
+      requireNewFunds: true,
+      startDate: '2026-12-19',
+      deadline: '2026-12-31',
+      rate: 2.5,
+      termMonths: 13,
+      minAmount: 100000,
+      maxAmount: 600000,
+    },
+  ];
+  const res = solveJointCashflowAndPromo([], [], promos, {
+    planStartDate: '2026-12-19',
+    cashBuckets: [
+      { id: 'c_dust', bankCode: '822', amount: 71 },
+      { id: 'c_big1', bankCode: '808', amount: 500715 },
+      { id: 'c_big2', bankCode: '004', amount: 500000 },
+    ],
+    designatedPairs: { '808|816': true, '004|816': true, '822|816': true },
+    reinvestRate: 1.6,
+    preferZeroFee: true,
+  });
+
+  assert.equal(res.best.feasible, true);
+  // 應由 808 (500,715) 與 004 (99,285) 撥足 600,000，不應動用 822 的 71 元零頭
+  assert.equal(res.best.transfers.some((t) => t.fromBankCode === '822'), false);
+  assert.equal(res.best.transfers.length, 2);
+});
+
+
 
 
 
