@@ -130,7 +130,13 @@ function applyLoadedState(parsed) {
       jointReinvestRate = Number.isFinite(Number(jc.reinvestRate)) ? Number(jc.reinvestRate) : 1.6;
       jointRateRule = jc.rateRule === 'original_80' ? 'original_80' : 'board_80';
       if (Array.isArray(jc.needs)) jointNeeds = jc.needs;
-      if (Array.isArray(jc.promos)) jointPromos = jc.promos;
+      if (Array.isArray(jc.promos)) {
+        jointPromos = jc.promos.map((p) => ({
+          ...p,
+          bankCode: p.bankCode || '823',
+          requireNewFunds: p.requireNewFunds !== undefined ? Boolean(p.requireNewFunds) : true,
+        }));
+      }
       syncJointInputsFromState();
     }
     return true;
