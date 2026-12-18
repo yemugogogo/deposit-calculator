@@ -884,5 +884,59 @@ test('跨行調度、時間軸與銀行餘額一致性：跨日轉運分撥必�
   }
 });
 
+test('單一銀行匯款金額上限檢查：定存尚未解約且活存僅 50,000 時，絕不會顯示匯出超過活存餘額', () => {
+  const deposits = [
+    {
+      id: 'd_locked',
+      bankCode: '004',
+      name: '台銀未到期定存',
+      principal: 300000,
+      annualRate: 3.5,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-09-10', // 2027-09-10 才到期，不會在 2026-12 被動用
+    },
+  ];
+  const promos = [
+    {
+      id: 'p_dec',
+      name: '12月優利 3.0%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-18',
+      deadline: '2026-12-31',
+      rate: 3.0,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 500000,
+    },
+  ];
+
+  // 004 活存只有 50,000，700 活存有 60,000，合計 110,000 才夠最低門檻 100,000
+  // 004 最多只能匯出 50,000，絕不可能顯示從 004 匯出 110,000
+  const res = solveJointCashflowAndPromo(deposits, [], promos, {
+    planStartDate: '2026-12-18',
+    cashBuckets: [
+      { id: 'c1', bankCode: '004', amount: 50000 },
+      { id: 'c2', bankCode: '700', amount: 60000 },
+    ],
+    transit: { enabled: true, bankCode: '812', freeTransfersPerMonth: 10 },
+    designatedPairs: { '004|812': true, '700|812': true, '812|823': true },
+    reinvestRate: 1.6,
+    preferZeroFee: true,
+  });
+
+  assert.equal(res.best.feasible, true);
+  for (const t of res.best.transfers) {
+    if (t.fromBankBalanceBefore !== undefined) {
+      assert.ok(t.amount <= t.fromBankBalanceBefore);
+      assert.ok(t.fromBankBalanceAfter >= 0);
+    }
+  }
+  const from004 = res.best.transfers.filter((t) => t.fromBankCode === '004');
+  assert.ok(from004.every((t) => t.amount <= 50000));
+});
+
+
 
 

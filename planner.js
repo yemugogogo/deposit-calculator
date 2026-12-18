@@ -921,10 +921,11 @@ export function simulateJointSchedule(
 
           for (const k of eligibleKeys) {
             if (remToTake <= 0) break;
+            const bankBalBefore = bankPools.get(k) || 0;
             const avail = getPromoAvail(k);
             if (avail <= 0) continue;
             const take = Math.min(avail, remToTake);
-            bankPools.set(k, (bankPools.get(k) || 0) - take);
+            bankPools.set(k, bankBalBefore - take);
             remToTake -= take;
 
             if (targetBank && k !== targetBank) {
@@ -976,6 +977,8 @@ export function simulateJointSchedule(
                   fromBankCode: k,
                   toBankCode: transitBank,
                   amount: take + sweepInt,
+                  fromBankBalanceBefore: bankBalBefore,
+                  fromBankBalanceAfter: bankPools.get(k) || 0,
                   promoName: p.name,
                   isFree: hop1Fee.isFree,
                   fee: hop1Fee.fee,
@@ -1039,6 +1042,8 @@ export function simulateJointSchedule(
                   fromBankCode: k,
                   toBankCode: targetBank,
                   amount: take,
+                  fromBankBalanceBefore: bankBalBefore,
+                  fromBankBalanceAfter: bankPools.get(k) || 0,
                   promoName: p.name,
                   isFree: feeInfo.isFree,
                   fee: feeInfo.fee,
@@ -1182,6 +1187,8 @@ export function simulateJointSchedule(
             fromBankCode: bCode,
             toBankCode: transitBank,
             amount: sweepAmt,
+            fromBankBalanceBefore: availInBank,
+            fromBankBalanceAfter: bankPools.get(bCode) || 0,
             promoName: '月利息匯集至轉運銀行',
             isFree: feeInfo.isFree,
             fee: feeInfo.fee,

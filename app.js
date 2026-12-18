@@ -1027,7 +1027,7 @@ function renderJointTab() {
     transferBanner.innerHTML = `<div><strong>🔀 跨行調度／轉運匯款動作（共 ${transfers.length} 筆）：</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${transfers
       .map(
         (t) =>
-          `<li><span class="tabular-nums">${t.date}</span>：從 <strong>${escapeHTML(formatBankLabel(t.fromBankCode))}</strong> 匯入 <strong class="tabular-nums">${fmtTWD(t.amount)}</strong> 至 <strong>${escapeHTML(formatBankLabel(t.toBankCode))}</strong>（${t.note ? `${escapeHTML(t.note)}｜` : ''}${escapeHTML(t.promoName)}・${t.isFree ? '免手續費' : '⚠️ 超次手續費 NT$ 15'}・${t.isDesignated ? '✅ 已約定當日到帳' : `⏳ 未約定等 2 營業日，預計 <span class="tabular-nums">${t.arrivalDate}</span> 到帳`}）</li>`
+          `<li><span class="tabular-nums">${t.date}</span>：從 <strong>${escapeHTML(formatBankLabel(t.fromBankCode))}</strong> 匯入 <strong class="tabular-nums">${fmtTWD(t.amount)}</strong> 至 <strong>${escapeHTML(formatBankLabel(t.toBankCode))}</strong>（${t.note ? `${escapeHTML(t.note)}｜` : ''}${escapeHTML(t.promoName)}・${t.isFree ? '免手續費' : '⚠️ 超次手續費 NT$ 15'}・${t.isDesignated ? '✅ 已約定當日到帳' : `⏳ 未約定等 2 營業日，預計 <span class="tabular-nums">${t.arrivalDate}</span> 到帳`}${t.fromBankBalanceBefore !== undefined ? `｜該行匯出前餘額 <span class="tabular-nums">${fmtTWD(t.fromBankBalanceBefore)}</span> → 匯出後 <span class="tabular-nums">${fmtTWD(t.fromBankBalanceAfter)}</span>` : ''}）</li>`
       )
       .join('')}</ul></div>`;
   } else {
