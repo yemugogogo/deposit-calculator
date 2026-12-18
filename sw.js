@@ -1,4 +1,4 @@
-const CACHE_NAME = 'twd-deposit-v17';
+const CACHE_NAME = 'twd-deposit-v18';
 const ASSETS = [
   './',
   './index.html',
@@ -29,18 +29,22 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Network-first: 有網路時永遠抓取最新版本並更新快取，離線時自動退回快取
+// Stale-While-Revalidate: 有快取時立即回應（秒開），同時背景更新快取供下次使用
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        }
-        return res;
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.match(event.request).then((cached) => {
+        const networkFetch = fetch(event.request)
+          .then((res) => {
+            if (res && res.ok) {
+              cache.put(event.request, res.clone());
+            }
+            return res;
+          })
+          .catch(() => cached);
+        return cached || networkFetch;
       })
-      .catch(() => caches.match(event.request))
+    )
   );
 });

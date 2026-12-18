@@ -191,6 +191,10 @@ function applyLoadedState(parsed) {
 }
 
 async function saveDeposits() {
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = null;
+  }
   const payload = buildStatePayload();
   if (activePassphrase) {
     const vault = await encryptVaultData(payload, activePassphrase);
@@ -201,6 +205,15 @@ async function saveDeposits() {
     localStorage.removeItem(STORAGE_VAULT_KEY);
   }
   updateVaultStatusUI();
+}
+
+let saveDebounceTimer = null;
+function scheduleSaveDeposits(delay = 280) {
+  if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
+  saveDebounceTimer = setTimeout(() => {
+    saveDebounceTimer = null;
+    saveDeposits();
+  }, delay);
 }
 
 function loadInitialState() {
@@ -813,11 +826,16 @@ function renderPromoTab() {
   }
 }
 
+const bankOptionsCache = new Map();
 function bankSelectOptionsHTML(selectedCode = '') {
-  return TAIWAN_BANKS.map(
+  const key = selectedCode || '';
+  if (bankOptionsCache.has(key)) return bankOptionsCache.get(key);
+  const html = TAIWAN_BANKS.map(
     (b) =>
-      `<option value="${b.code}" ${b.code === selectedCode ? 'selected' : ''}>${b.code} ${escapeHTML(b.shortName)}</option>`
+      `<option value="${b.code}" ${b.code === key ? 'selected' : ''}>${b.code} ${escapeHTML(b.shortName)}</option>`
   ).join('');
+  bankOptionsCache.set(key, html);
+  return html;
 }
 
 function formatBankLabel(code) {
@@ -958,10 +976,21 @@ function renderJointDesignatedPairs(best = null) {
       .join('');
 }
 
-function renderJointTab() {
-  renderJointCashBuckets();
-  renderJointNeeds();
-  renderJointPromos();
+let lastJointRenderKey = '';
+let jointRenderTimer = null;
+function scheduleRenderJointTab(delay = 160) {
+  if (jointRenderTimer) clearTimeout(jointRenderTimer);
+  jointRenderTimer = setTimeout(() => {
+    jointRenderTimer = null;
+    renderJointTab();
+  }, delay);
+}
+
+function renderJointTab(force = false) {
+  if (jointRenderTimer) {
+    clearTimeout(jointRenderTimer);
+    jointRenderTimer = null;
+  }
 
   const planStartDate = getTodayStr();
   jointReinvestRate = Number(document.getElementById('inp-joint-reinvest').value) || 0;
@@ -977,6 +1006,28 @@ function renderJointTab() {
     bankCode: document.getElementById('inp-transit-bank').value || '812',
     freeTransfersPerMonth: Math.max(1, Number(document.getElementById('inp-transit-free').value) || 10),
   };
+
+  const renderKey = JSON.stringify({
+    planStartDate,
+    deposits,
+    jointCashBuckets,
+    jointBrokerage,
+    jointTransit,
+    jointDesignatedPairs,
+    jointReinvestRate,
+    jointRateRule,
+    jointPreferZeroFee,
+    jointNeeds,
+    jointPromos,
+  });
+  if (!force && renderKey === lastJointRenderKey) {
+    return;
+  }
+  lastJointRenderKey = renderKey;
+
+  renderJointCashBuckets();
+  renderJointNeeds();
+  renderJointPromos();
 
   const dcaBadge = document.getElementById('badge-dca-status');
   const dcaFields = document.getElementById('dca-fields-wrap');
@@ -1197,6 +1248,14 @@ document.addEventListener('DOMContentLoaded', () => {
   refreshAll();
   triggerBrowserNotifications();
 
+  window.addEventListener('beforeunload', () => {
+    if (saveDebounceTimer && !activePassphrase) {
+      clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = null;
+      localStorage.setItem(STORAGE_PLAIN_KEY, JSON.stringify(buildStatePayload()));
+    }
+  });
+
   // Joint planner listeners (with auto-cache & auto-enable when editing bank/params)
   ['inp-dca-enabled', 'inp-dca-bank', 'inp-dca-day', 'inp-transit-enabled', 'inp-transit-bank', 'inp-transit-free'].forEach((id) => {
     document.getElementById(id).addEventListener('change', () => {
@@ -1207,33 +1266,33 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById('inp-transit-enabled').checked = true;
       }
       renderJointTab();
-      saveDeposits();
+      scheduleSaveDeposits();
     });
     if (id === 'inp-dca-day' || id === 'inp-transit-free') {
       document.getElementById(id).addEventListener('input', () => {
         if (id === 'inp-dca-day') document.getElementById('inp-dca-enabled').checked = true;
         if (id === 'inp-transit-free') document.getElementById('inp-transit-enabled').checked = true;
-        renderJointTab();
-        saveDeposits();
+        scheduleRenderJointTab();
+        scheduleSaveDeposits();
       });
     }
   });
 
   document.getElementById('btn-run-joint').addEventListener('click', () => {
-    renderJointTab();
+    renderJointTab(true);
     saveDeposits();
   });
   document.getElementById('inp-joint-reinvest').addEventListener('input', () => {
-    renderJointTab();
-    saveDeposits();
+    scheduleRenderJointTab();
+    scheduleSaveDeposits();
   });
   document.getElementById('inp-joint-rule').addEventListener('change', () => {
     renderJointTab();
-    saveDeposits();
+    scheduleSaveDeposits();
   });
   document.getElementById('inp-joint-zero-fee').addEventListener('change', () => {
     renderJointTab();
-    saveDeposits();
+    scheduleSaveDeposits();
   });
 
   document.getElementById('joint-designated-list').addEventListener('change', (e) => {

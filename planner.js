@@ -61,8 +61,13 @@ export function isTaiwanBusinessDay(dateOrStr) {
 /**
  * 以台灣銀行營業日計算加減 N 個營業日（N > 0 往後順延，N < 0 往前推算）
  */
+const businessDayCache = new Map();
+
 export function addBusinessDaysTW(dateStr, businessDays) {
   if (!businessDays) return dateStr;
+  const cacheKey = `${dateStr}|${businessDays}`;
+  const cached = businessDayCache.get(cacheKey);
+  if (cached) return cached;
   const d = parseDateUTC(dateStr);
   const step = businessDays > 0 ? 1 : -1;
   let remaining = Math.abs(businessDays);
@@ -74,7 +79,9 @@ export function addBusinessDaysTW(dateStr, businessDays) {
     }
     guard++;
   }
-  return formatDateUTC(d);
+  const res = formatDateUTC(d);
+  businessDayCache.set(cacheKey, res);
+  return res;
 }
 
 /**
@@ -240,7 +247,9 @@ export function simulateJointSchedule(
     }))
     .sort((a, b) => a.deadline.localeCompare(b.deadline));
 
-  const summaries = deposits.map(calculateDepositSummary);
+  const pre = options._precomputed;
+  const summaries = pre && pre.summaries ? pre.summaries : deposits.map(calculateDepositSummary);
+  const earlyCache = pre && pre.earlyCache ? pre.earlyCache : null;
 
   // 計算比較終點 horizonDate
   let horizonDate = planStart;
@@ -267,7 +276,12 @@ export function simulateJointSchedule(
     const depBank = s.bankCode || 'OTHER';
     const breakDateStr = breakMap[s.id];
     if (breakDateStr) {
-      const ev = evaluateEarlyWithdrawal(s, breakDateStr, { rateRule, boardRates });
+      const cacheKey = earlyCache ? `${s.id}|${breakDateStr}` : '';
+      let ev = earlyCache ? earlyCache.get(cacheKey) : null;
+      if (!ev) {
+        ev = evaluateEarlyWithdrawal(s, breakDateStr, { rateRule, boardRates });
+        if (earlyCache) earlyCache.set(cacheKey, ev);
+      }
       if (!ev.eligible) {
         return { feasible: false, reason: `${s.name} 於 ${breakDateStr} 無法解約`, timeline: [], transfers: [] };
       }
@@ -517,7 +531,8 @@ export function simulateJointSchedule(
   let feasible = true;
   let maxShortfall = 0;
   let deficit = 0;
-  const timeline = [];
+  const isLite = Boolean(options._lite);
+  const timeline = isLite ? { push() {} } : [];
   const promoEntries = [];
   const transfers = [];
   const dcaTransfers = [];
@@ -1310,14 +1325,23 @@ export function solveJointCashflowAndPromo(
     ),
   ];
 
+  const simOptions = {
+    ...options,
+    _lite: true,
+    _precomputed: {
+      summaries: deposits.map(calculateDepositSummary),
+      earlyCache: new Map(),
+    },
+  };
+
   // 基準線：完全不提前解約（若連用錢需求都無法滿足，則 baseline.feasible = false）
-  const baselineNoPromo = simulateJointSchedule(deposits, cashNeeds, [], {}, options);
+  const baselineNoPromo = simulateJointSchedule(deposits, cashNeeds, [], {}, simOptions);
   const baselineNaturalWithPromo = simulateJointSchedule(
     deposits,
     cashNeeds,
     promoPlans,
     {},
-    options
+    simOptions
   );
 
   // 為每筆定存建立候選解約日清單
@@ -1354,7 +1378,7 @@ export function solveJointCashflowAndPromo(
       if (currentMap[item.deposit.id]) continue;
       for (const dt of item.dates) {
         const nextMap = { ...currentMap, [item.deposit.id]: dt };
-        const sim = simulateJointSchedule(deposits, cashNeeds, promoPlans, nextMap, options);
+        const sim = simulateJointSchedule(deposits, cashNeeds, promoPlans, nextMap, simOptions);
         if (isBetter(sim, stepBest)) {
           stepBest = sim;
           stepBestMap = nextMap;
@@ -1387,7 +1411,7 @@ export function solveJointCashflowAndPromo(
         const nextMap = { ...map };
         if (dt === null) delete nextMap[id];
         else nextMap[id] = dt;
-        const sim = simulateJointSchedule(deposits, cashNeeds, promoPlans, nextMap, options);
+        const sim = simulateJointSchedule(deposits, cashNeeds, promoPlans, nextMap, simOptions);
         if (isBetter(sim, best)) {
           best = sim;
           refined = true;
@@ -1397,6 +1421,11 @@ export function solveJointCashflowAndPromo(
       if (refined) break;
     }
   }
+
+  best = simulateJointSchedule(deposits, cashNeeds, promoPlans, best.breakMap, {
+    ...simOptions,
+    _lite: false,
+  });
 
   const netGainVsBaseline =
     best.feasible && baselineNoPromo.feasible
