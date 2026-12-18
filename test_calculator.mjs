@@ -435,3 +435,51 @@ test('聯合排程納入初始可用活存資金：可減少解約並將餘額�
   assert.ok(res.best.promoEntries.length >= 1);
   assert.ok(res.best.promoEntries[0].amount >= 120000);
 });
+
+test('新資金認定與跨行匯入計算：限新資金排除同銀行舊資金，他行資金產生匯入建議', () => {
+  const promoPlans = [
+    {
+      id: 'p_next',
+      name: '將來優利 3.0%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-18',
+      deadline: '2027-01-10',
+      rate: 3.0,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 500000,
+    },
+  ];
+
+  // 情境 A：只有將來銀行 (823) 本行 20 萬活存，因限新資金故不可投入，且不應產生匯入
+  const resSameBank = solveJointCashflowAndPromo([], [], promoPlans, {
+    planStartDate: '2026-12-18',
+    cashBuckets: [{ id: 'c1', bankCode: '823', amount: 200000 }],
+    reinvestRate: 1.6,
+  });
+  assert.equal(resSameBank.best.promoEntries.length, 0);
+  assert.equal(resSameBank.best.transfers.length, 0);
+
+  // 情境 B：台銀 (004) 15萬 + 將來 (823) 10萬，並有一筆 10萬用款 -> 應先扣 823 舊資金付用款，並建議從 004 匯入 15萬至 823
+  const resCrossBank = solveJointCashflowAndPromo(
+    [],
+    [{ id: 'n1', name: '用款', date: '2026-12-20', amount: 100000 }],
+    promoPlans,
+    {
+      planStartDate: '2026-12-18',
+      cashBuckets: [
+        { id: 'c1', bankCode: '004', amount: 150000 },
+        { id: 'c2', bankCode: '823', amount: 100000 },
+      ],
+      reinvestRate: 1.6,
+    }
+  );
+  assert.equal(resCrossBank.best.feasible, true);
+  assert.equal(resCrossBank.best.promoEntries.length, 1);
+  assert.equal(resCrossBank.best.promoEntries[0].amount, 150000);
+  assert.equal(resCrossBank.best.transfers.length, 1);
+  assert.equal(resCrossBank.best.transfers[0].fromBankCode, '004');
+  assert.equal(resCrossBank.best.transfers[0].toBankCode, '823');
+  assert.equal(resCrossBank.best.transfers[0].amount, 150000);
+});

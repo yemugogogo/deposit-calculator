@@ -70,7 +70,9 @@ const DEFAULT_JOINT_NEEDS = [
 const DEFAULT_JOINT_PROMOS = [
   {
     id: 'p1',
-    name: '新春優利 2.8%',
+    name: '將來新春優利 2.8%',
+    bankCode: '823',
+    requireNewFunds: true,
     startDate: '2026-12-18',
     deadline: '2027-01-10',
     rate: 2.8,
@@ -80,27 +82,29 @@ const DEFAULT_JOINT_PROMOS = [
   },
 ];
 
-let jointInitialCash = 0;
+const DEFAULT_JOINT_CASH_BUCKETS = [
+  { id: 'c1', bankCode: '004', amount: 0 },
+];
+
+let jointCashBuckets = DEFAULT_JOINT_CASH_BUCKETS.map((b) => ({ ...b }));
 let jointReinvestRate = 1.6;
 let jointRateRule = 'board_80';
 let jointNeeds = DEFAULT_JOINT_NEEDS.map((n) => ({ ...n }));
 let jointPromos = DEFAULT_JOINT_PROMOS.map((p) => ({ ...p }));
 
 function syncJointInputsFromState() {
-  const cashEl = document.getElementById('inp-joint-cash');
   const reinvEl = document.getElementById('inp-joint-reinvest');
   const ruleEl = document.getElementById('inp-joint-rule');
-  if (cashEl) cashEl.value = String(jointInitialCash);
   if (reinvEl) reinvEl.value = String(jointReinvestRate);
   if (ruleEl) ruleEl.value = jointRateRule;
 }
 
 function buildStatePayload() {
   return {
-    version: 2,
+    version: 3,
     deposits,
     jointConfig: {
-      initialCash: jointInitialCash,
+      cashBuckets: jointCashBuckets,
       reinvestRate: jointReinvestRate,
       rateRule: jointRateRule,
       needs: jointNeeds,
@@ -118,7 +122,11 @@ function applyLoadedState(parsed) {
     deposits = parsed.deposits;
     if (parsed.jointConfig && typeof parsed.jointConfig === 'object') {
       const jc = parsed.jointConfig;
-      jointInitialCash = Math.max(0, Number(jc.initialCash) || 0);
+      if (Array.isArray(jc.cashBuckets)) {
+        jointCashBuckets = jc.cashBuckets;
+      } else if (Number(jc.initialCash) > 0) {
+        jointCashBuckets = [{ id: 'c_legacy', bankCode: '004', amount: Number(jc.initialCash) }];
+      }
       jointReinvestRate = Number.isFinite(Number(jc.reinvestRate)) ? Number(jc.reinvestRate) : 1.6;
       jointRateRule = jc.rateRule === 'original_80' ? 'original_80' : 'board_80';
       if (Array.isArray(jc.needs)) jointNeeds = jc.needs;
@@ -753,6 +761,40 @@ function renderPromoTab() {
   }
 }
 
+function bankSelectOptionsHTML(selectedCode = '') {
+  return TAIWAN_BANKS.map(
+    (b) =>
+      `<option value="${b.code}" ${b.code === selectedCode ? 'selected' : ''}>${b.code} ${escapeHTML(b.shortName)}</option>`
+  ).join('');
+}
+
+function formatBankLabel(code) {
+  if (!code || code === 'OTHER') return '他行 / 未指定銀行';
+  const b = findBankByCode(code);
+  return b ? `${b.code} ${b.shortName}` : code;
+}
+
+function renderJointCashBuckets() {
+  const wrap = document.getElementById('joint-cash-list');
+  if (jointCashBuckets.length === 0) {
+    wrap.innerHTML = '<div class="text-muted" style="font-size: 0.78rem;">尚未設定活存資金，可點右上角「+ 新增活存」。</div>';
+    return;
+  }
+  wrap.innerHTML = jointCashBuckets
+    .map(
+      (b, idx) => `
+      <div style="display: grid; grid-template-columns: 1fr 140px auto; gap: 6px; align-items: center;">
+        <select data-cash-idx="${idx}" data-field="bankCode" class="form-control" style="padding: 5px 8px; font-size: 0.8rem;">
+          ${bankSelectOptionsHTML(b.bankCode || '004')}
+        </select>
+        <input type="number" data-cash-idx="${idx}" data-field="amount" class="form-control tabular-nums" style="padding: 5px 8px; font-size: 0.8rem;" min="0" step="10000" value="${b.amount}" placeholder="金額 (NT$)" />
+        <button type="button" data-del-cash="${idx}" class="btn btn-sm btn-danger" title="移除">✕</button>
+      </div>
+    `
+    )
+    .join('');
+}
+
 function renderJointNeeds() {
   const wrap = document.getElementById('joint-needs-list');
   if (jointNeeds.length === 0) {
@@ -787,6 +829,17 @@ function renderJointPromos() {
           <input type="text" data-promo-idx="${idx}" data-field="name" class="form-control" style="padding: 4px 8px; font-size: 0.8rem; font-weight: 600;" value="${escapeHTML(p.name)}" placeholder="方案名稱" />
           <button type="button" data-del-promo="${idx}" class="btn btn-sm btn-danger" title="移除">✕</button>
         </div>
+        <div style="display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 0.76rem;">
+          <label>承作銀行
+            <select data-promo-idx="${idx}" data-field="bankCode" class="form-control" style="padding: 4px 6px; font-size: 0.78rem;">
+              ${bankSelectOptionsHTML(p.bankCode || '823')}
+            </select>
+          </label>
+          <label style="display: inline-flex; align-items: center; gap: 5px; margin-top: 14px; cursor: pointer;">
+            <input type="checkbox" data-promo-idx="${idx}" data-field="requireNewFunds" ${p.requireNewFunds !== false ? 'checked' : ''} />
+            <span>限新資金</span>
+          </label>
+        </div>
         <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; font-size: 0.75rem;">
           <label>開放起日<input type="date" data-promo-idx="${idx}" data-field="startDate" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.startDate}" /></label>
           <label>截止日<input type="date" data-promo-idx="${idx}" data-field="deadline" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.deadline}" /></label>
@@ -802,31 +855,34 @@ function renderJointPromos() {
 }
 
 function renderJointTab() {
+  renderJointCashBuckets();
   renderJointNeeds();
   renderJointPromos();
 
   const planStartDate = getTodayStr();
-  jointInitialCash = Math.max(0, Number(document.getElementById('inp-joint-cash').value) || 0);
   jointReinvestRate = Number(document.getElementById('inp-joint-reinvest').value) || 0;
   jointRateRule = document.getElementById('inp-joint-rule').value;
+  const totalLiquidCash = jointCashBuckets.reduce((s, b) => s + Math.max(0, Number(b.amount) || 0), 0);
 
   const result = solveJointCashflowAndPromo(deposits, jointNeeds, jointPromos, {
     planStartDate,
-    initialCash: jointInitialCash,
+    cashBuckets: jointCashBuckets,
     reinvestRate: jointReinvestRate,
     rateRule: jointRateRule,
   });
 
   const banner = document.getElementById('joint-verdict-banner');
+  const transferBanner = document.getElementById('joint-transfers-summary');
   const cardsEl = document.getElementById('joint-summary-cards');
   const tbody = document.getElementById('joint-timeline-tbody');
 
   const best = result.best;
   const breakEntries = Object.entries(best.breakMap);
 
-  if (deposits.length === 0 && jointInitialCash <= 0) {
+  if (deposits.length === 0 && totalLiquidCash <= 0) {
     banner.className = 'alert-banner';
-    banner.textContent = '目前尚無定存與可用活存資料，請先新增定存或輸入可用活存資金。';
+    banner.textContent = '目前尚無定存與可用活存資料，請先新增定存或加入可用活存資金。';
+    transferBanner.classList.add('hidden');
     cardsEl.innerHTML = '';
     tbody.innerHTML = '';
     return;
@@ -837,7 +893,7 @@ function renderJointTab() {
     banner.innerHTML = `<div><strong>⚠️ 現有資金不足以支應所有用錢需求！</strong>即使納入活存與提前解約仍存在最大資金缺口 <strong>${fmtTWD(best.maxShortfall)}</strong>，請檢查用款日期或金額。</div>`;
   } else if (breakEntries.length === 0) {
     banner.className = 'alert-banner success';
-    banner.innerHTML = `<div><strong>✅ 最佳策略：無須提前解約！</strong>現有活存與定存自然到期即可滿足全部用款需求，並可承作 <strong>${best.promoEntries.length}</strong> 次優利方案（較無優利方案期末多賺 <strong>+${fmtTWD(Math.max(0, result.netGainVsBaseline))}</strong>）。</div>`;
+    banner.innerHTML = `<div><strong>✅ 最佳策略：無須提前解約！</strong>現有活存（${fmtTWD(totalLiquidCash)}）與定存自然到期即可滿足全部用款需求，並可承作 <strong>${best.promoEntries.length}</strong> 次優利方案（較無優利方案期末多賺 <strong>+${fmtTWD(Math.max(0, result.netGainVsBaseline))}</strong>）。</div>`;
   } else {
     const breakText = breakEntries
       .map(([id, dt]) => {
@@ -846,7 +902,26 @@ function renderJointTab() {
       })
       .join('；');
     banner.className = 'alert-banner success';
-    banner.innerHTML = `<div><strong>💡 最佳聯合排程：</strong>建議 ${breakText}，搭配可用活存 <strong>${fmtTWD(jointInitialCash)}</strong>，即可滿足全部用款並把握優利方案（期末總資產 <strong>${fmtTWD(best.finalCashWealth)}</strong>，較不調度淨多賺 <strong class="text-success">+${fmtTWD(result.netGainVsBaseline)}</strong>）。</div>`;
+    banner.innerHTML = `<div><strong>💡 最佳聯合排程：</strong>建議 ${breakText}，搭配可用活存 <strong>${fmtTWD(totalLiquidCash)}</strong>，即可滿足全部用款並把握優利方案（期末總資產 <strong>${fmtTWD(best.finalCashWealth)}</strong>，較不調度淨多賺 <strong class="text-success">+${fmtTWD(result.netGainVsBaseline)}</strong>）。</div>`;
+  }
+
+  // 跨行匯入動作彙整
+  const transfers = best.transfers || [];
+  if (best.promoEntries.length === 0) {
+    transferBanner.classList.add('hidden');
+  } else if (transfers.length === 0) {
+    transferBanner.className = 'alert-banner success';
+    transferBanner.classList.remove('hidden');
+    transferBanner.innerHTML = `<div><strong>🔀 跨行匯入檢核：</strong>優利方案皆使用承作銀行本行既有資金，<strong>無須執行跨行匯入</strong>！</div>`;
+  } else {
+    transferBanner.className = 'alert-banner warning';
+    transferBanner.classList.remove('hidden');
+    transferBanner.innerHTML = `<div><strong>🔀 跨行匯入動作建議（共 ${transfers.length} 筆）：</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${transfers
+      .map(
+        (t) =>
+          `<li><span class="tabular-nums">${t.date}</span>：從 <strong>${escapeHTML(formatBankLabel(t.fromBankCode))}</strong> 匯入 <strong class="tabular-nums">${fmtTWD(t.amount)}</strong> 至 <strong>${escapeHTML(formatBankLabel(t.toBankCode))}</strong>（供「${escapeHTML(t.promoName)}」新資金承作）</li>`
+      )
+      .join('')}</ul></div>`;
   }
 
   cardsEl.innerHTML = `
@@ -870,7 +945,7 @@ function renderJointTab() {
         best.promoEntries.reduce((s, e) => s + e.amount, 0)
       )}</div>
       <div class="text-muted" style="font-size: 0.78rem;">
-        共承作 ${best.promoEntries.length} 筆優利定存
+        共承作 ${best.promoEntries.length} 筆・需跨行匯入 ${transfers.length} 筆
       </div>
     </div>
   `;
@@ -946,15 +1021,44 @@ document.addEventListener('DOMContentLoaded', () => {
     renderJointTab();
     saveDeposits();
   });
-  document.getElementById('inp-joint-cash').addEventListener('input', () => {
-    renderJointTab();
-    saveDeposits();
-  });
   document.getElementById('inp-joint-reinvest').addEventListener('input', () => {
     renderJointTab();
     saveDeposits();
   });
   document.getElementById('inp-joint-rule').addEventListener('change', () => {
+    renderJointTab();
+    saveDeposits();
+  });
+
+  document.getElementById('btn-add-cash-bucket').addEventListener('click', () => {
+    jointCashBuckets.push({
+      id: 'c_' + Date.now().toString(36),
+      bankCode: '004',
+      amount: 100000,
+    });
+    renderJointTab();
+    saveDeposits();
+  });
+
+  document.getElementById('joint-cash-list').addEventListener('input', (e) => {
+    const idx = e.target.dataset.cashIdx;
+    const field = e.target.dataset.field;
+    if (idx === undefined || !field) return;
+    jointCashBuckets[Number(idx)][field] = field === 'amount' ? Number(e.target.value) : e.target.value;
+    saveDeposits();
+  });
+  document.getElementById('joint-cash-list').addEventListener('change', (e) => {
+    const idx = e.target.dataset.cashIdx;
+    const field = e.target.dataset.field;
+    if (idx === undefined || !field) return;
+    jointCashBuckets[Number(idx)][field] = field === 'amount' ? Number(e.target.value) : e.target.value;
+    renderJointTab();
+    saveDeposits();
+  });
+  document.getElementById('joint-cash-list').addEventListener('click', (e) => {
+    const del = e.target.closest('button[data-del-cash]');
+    if (!del) return;
+    jointCashBuckets.splice(Number(del.dataset.delCash), 1);
     renderJointTab();
     saveDeposits();
   });
@@ -974,6 +1078,8 @@ document.addEventListener('DOMContentLoaded', () => {
     jointPromos.push({
       id: 'p_' + Date.now().toString(36),
       name: `優利方案 #${jointPromos.length + 1}`,
+      bankCode: '823',
+      requireNewFunds: true,
       startDate: getTodayStr(),
       deadline: deadlineDefault,
       rate: 2.5,
@@ -1006,8 +1112,20 @@ document.addEventListener('DOMContentLoaded', () => {
     const field = e.target.dataset.field;
     if (idx === undefined || !field) return;
     const isNum = ['rate', 'termMonths', 'minAmount', 'maxAmount'].includes(field);
-    jointPromos[Number(idx)][field] = isNum ? Number(e.target.value) : e.target.value;
+    jointPromos[Number(idx)][field] =
+      field === 'requireNewFunds' ? e.target.checked : isNum ? Number(e.target.value) : e.target.value;
     saveDeposits();
+  });
+
+  document.getElementById('joint-promos-list').addEventListener('change', (e) => {
+    const idx = e.target.dataset.promoIdx;
+    const field = e.target.dataset.field;
+    if (idx === undefined || !field) return;
+    if (field === 'bankCode' || field === 'requireNewFunds') {
+      jointPromos[Number(idx)][field] = field === 'requireNewFunds' ? e.target.checked : e.target.value;
+      renderJointTab();
+      saveDeposits();
+    }
   });
 
   document.getElementById('joint-promos-list').addEventListener('click', (e) => {
@@ -1065,7 +1183,7 @@ document.addEventListener('DOMContentLoaded', () => {
     localStorage.removeItem(STORAGE_PLAIN_KEY);
     activePassphrase = null;
     deposits = [...SAMPLE_DEPOSITS];
-    jointInitialCash = 0;
+    jointCashBuckets = DEFAULT_JOINT_CASH_BUCKETS.map((b) => ({ ...b }));
     jointNeeds = DEFAULT_JOINT_NEEDS.map((n) => ({ ...n }));
     jointPromos = DEFAULT_JOINT_PROMOS.map((p) => ({ ...p }));
     syncJointInputsFromState();
@@ -1077,7 +1195,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-lock-now').addEventListener('click', () => {
     if (!activePassphrase) return;
     deposits = [];
-    jointInitialCash = 0;
+    jointCashBuckets = [];
     jointNeeds = [];
     jointPromos = [];
     syncJointInputsFromState();

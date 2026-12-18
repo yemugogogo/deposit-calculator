@@ -557,11 +557,7 @@
           </button>
         </div>
 
-        <div class="grid-3" style="margin-bottom: 14px;">
-          <div class="form-group" style="margin: 0;">
-            <label for="inp-joint-cash" class="form-label">可用活存資金 (NT$)</label>
-            <input id="inp-joint-cash" type="number" class="form-control tabular-nums" min="0" step="10000" value="0" />
-          </div>
+        <div class="grid-2" style="margin-bottom: 14px;">
           <div class="form-group" style="margin: 0;">
             <label for="inp-joint-reinvest" class="form-label">閒置 / 到期後再投資基準年率 (%)</label>
             <input id="inp-joint-reinvest" type="number" class="form-control tabular-nums" min="0" max="20" step="0.05" value="1.60" />
@@ -573,6 +569,18 @@
               <option value="original_80">依原約定利率 8 折簡算</option>
             </select>
           </div>
+        </div>
+
+        <!-- Liquid Cash Buckets Builder -->
+        <div class="preview-box" style="margin: 0 0 14px; padding: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+            <div>
+              <strong style="font-size: 0.88rem;">🏦 可用活存資金明細（區隔銀行來源）</strong>
+              <span class="text-muted" style="font-size: 0.74rem; margin-left: 6px;">用於判斷是否符合優利「新資金」資格與是否需跨行匯入</span>
+            </div>
+            <button id="btn-add-cash-bucket" type="button" class="btn btn-sm">+ 新增活存</button>
+          </div>
+          <div id="joint-cash-list" class="stack" style="gap: 8px;"></div>
         </div>
 
         <div class="grid-2" style="gap: 16px;">
@@ -598,7 +606,8 @@
 
       <!-- Joint Optimization Result -->
       <div class="card">
-        <div id="joint-verdict-banner" class="alert-banner" style="margin-bottom: 14px;"></div>
+        <div id="joint-verdict-banner" class="alert-banner" style="margin-bottom: 12px;"></div>
+        <div id="joint-transfers-summary" class="alert-banner hidden" style="margin-bottom: 14px;"></div>
         <div id="joint-summary-cards" class="grid-3" style="margin-bottom: 16px;"></div>
 
         <h3 style="margin: 0 0 10px; font-size: 0.95rem;">📅 建議行動與資金水位時間軸</h3>

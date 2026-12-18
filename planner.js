@@ -66,6 +66,8 @@ export function simulateJointSchedule(
     .filter((p) => Number(p.rate) > 0 && p.deadline)
     .map((p) => ({
       ...p,
+      bankCode: p.bankCode || '',
+      requireNewFunds: p.requireNewFunds !== undefined ? Boolean(p.requireNewFunds) : Boolean(p.bankCode),
       rate: Number(p.rate),
       termMonths: Math.max(1, Math.floor(Number(p.termMonths) || 1)),
       minAmount: Math.max(0, Math.round(Number(p.minAmount) || 0)),
@@ -94,16 +96,17 @@ export function simulateJointSchedule(
   const horizonDateStr = formatDateUTC(horizonDate);
 
   // 建立固定事件列表
-  // Priority: 1 = inflow, 2 = cash_need, 3 = promo_window
+  // Priority: 0 = initial_cash, 1 = inflow, 2 = cash_need, 3 = promo_window
   const events = [];
   let totalEarlyLoss = 0;
 
   for (const s of summaries) {
+    const depBank = s.bankCode || 'OTHER';
     const breakDateStr = breakMap[s.id];
     if (breakDateStr) {
       const ev = evaluateEarlyWithdrawal(s, breakDateStr, { rateRule, boardRates });
       if (!ev.eligible) {
-        return { feasible: false, reason: `${s.name} 於 ${breakDateStr} 無法解約`, timeline: [] };
+        return { feasible: false, reason: `${s.name} 於 ${breakDateStr} 無法解約`, timeline: [], transfers: [] };
       }
       totalEarlyLoss += ev.interestLossVsMaturity;
       events.push({
@@ -111,6 +114,7 @@ export function simulateJointSchedule(
         priority: 1,
         type: 'early_break',
         deposit: s,
+        bankCode: depBank,
         amount: ev.netCashReceived,
         earlyInterest: ev.earlyInterest,
         earlyLoss: ev.interestLossVsMaturity,
@@ -126,6 +130,7 @@ export function simulateJointSchedule(
               priority: 1,
               type: 'monthly_interest',
               deposit: s,
+              bankCode: depBank,
               amount: sch.interest,
             });
           }
@@ -142,6 +147,7 @@ export function simulateJointSchedule(
                 priority: 1,
                 type: sch.principalReturned > 0 ? 'maturity' : 'monthly_interest',
                 deposit: s,
+                bankCode: depBank,
                 amount: sch.totalPayout,
               });
             }
@@ -153,6 +159,7 @@ export function simulateJointSchedule(
           priority: 1,
           type: 'maturity',
           deposit: s,
+          bankCode: depBank,
           amount: s.maturityTotal,
         });
       }
@@ -169,21 +176,30 @@ export function simulateJointSchedule(
     });
   }
 
-  // 優利方案可投入時點：方案開放起日、截止日、以及每次有資金流入後（在模擬迴圈中動態檢查開放中的優利方案）
   for (const p of sortedPromos) {
     const checkStart = p.startDate > planStartStr ? p.startDate : planStartStr;
     events.push({ date: checkStart, priority: 3, type: 'promo_check', promo: p });
     events.push({ date: p.deadline, priority: 3, type: 'promo_check', promo: p });
   }
 
-  const initialCash = Math.max(0, Math.round(Number(options.initialCash) || 0));
-  if (initialCash > 0) {
-    events.push({
-      date: planStartStr,
-      priority: 0,
-      type: 'initial_cash',
-      amount: initialCash,
-    });
+  // 初始可用活存明細（支援多筆分銀行 cashBuckets，或向下相容單一 initialCash）
+  const rawBuckets = Array.isArray(options.cashBuckets)
+    ? options.cashBuckets
+    : options.initialCash > 0
+    ? [{ id: 'legacy_cash', bankCode: 'OTHER', amount: options.initialCash }]
+    : [];
+
+  for (const b of rawBuckets) {
+    const amt = Math.max(0, Math.round(Number(b.amount) || 0));
+    if (amt > 0) {
+      events.push({
+        date: planStartStr,
+        priority: 0,
+        type: 'initial_cash',
+        bankCode: b.bankCode || 'OTHER',
+        amount: amt,
+      });
+    }
   }
 
   events.sort((a, b) => a.date.localeCompare(b.date) || a.priority - b.priority);
@@ -192,7 +208,6 @@ export function simulateJointSchedule(
   const calcSafeInvestable = (curDateStr, promoEndStr, currentCashPool, currentIdx) => {
     let minRemaining = currentCashPool;
     let runningCash = currentCashPool;
-    // 掃描 curDate 之後到 promoEndStr 之前的固定入帳與用錢需求
     for (let j = currentIdx + 1; j < events.length; j++) {
       const ev = events[j];
       if (ev.date > promoEndStr) break;
@@ -213,43 +228,119 @@ export function simulateJointSchedule(
     return Math.max(0, minRemaining);
   };
 
-  let cashPool = 0;
+  // 多銀行現金池操作工具
+  const bankPools = new Map();
+  const addBankCash = (code, amt) => {
+    if (amt <= 0) return;
+    const key = code || 'OTHER';
+    bankPools.set(key, (bankPools.get(key) || 0) + amt);
+  };
+  const getTotalCash = () => {
+    let sum = 0;
+    for (const v of bankPools.values()) sum += v;
+    return sum;
+  };
+  const applyIdleInterest = (idleInt) => {
+    const total = getTotalCash();
+    if (total <= 0 || idleInt <= 0) return;
+    let remaining = idleInt;
+    let maxKey = null;
+    let maxVal = -1;
+    const entries = Array.from(bankPools.entries()).filter(([, v]) => v > 0);
+    for (const [k, v] of entries) {
+      if (v > maxVal) {
+        maxVal = v;
+        maxKey = k;
+      }
+    }
+    for (let idx = 0; idx < entries.length; idx++) {
+      const [k, v] = entries[idx];
+      const share = idx === entries.length - 1 ? remaining : Math.round((idleInt * v) / total);
+      bankPools.set(k, v + share);
+      remaining -= share;
+    }
+    if (remaining !== 0 && maxKey) {
+      bankPools.set(maxKey, (bankPools.get(maxKey) || 0) + remaining);
+    }
+  };
+
+  const getNewFundsTargetBanks = (curDateStr) => {
+    const set = new Set();
+    for (const p of sortedPromos) {
+      if (p.requireNewFunds && p.bankCode && p.deadline >= curDateStr) {
+        set.add(p.bankCode);
+      }
+    }
+    return set;
+  };
+
+  const deductForCashNeed = (amountNeeded, curDateStr) => {
+    let rem = amountNeeded;
+    const targetBanks = getNewFundsTargetBanks(curDateStr);
+    // 優先扣除「限新資金優利方案的目標銀行」既有舊資金，保留他行新資金資格
+    const orderedKeys = Array.from(bankPools.keys()).sort((a, b) => {
+      const aTrap = targetBanks.has(a) ? 0 : 1;
+      const bTrap = targetBanks.has(b) ? 0 : 1;
+      return aTrap - bTrap;
+    });
+    for (const k of orderedKeys) {
+      if (rem <= 0) break;
+      const avail = bankPools.get(k) || 0;
+      if (avail <= 0) continue;
+      const take = Math.min(avail, rem);
+      bankPools.set(k, avail - take);
+      rem -= take;
+    }
+    return amountNeeded - rem;
+  };
+
   let lastCashDate = planStart;
   let idleReinvestInterest = 0;
   let totalPromoInterest = 0;
   let feasible = true;
   let maxShortfall = 0;
+  let deficit = 0;
   const timeline = [];
   const promoEntries = [];
+  const transfers = [];
 
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
     const evDate = parseDateUTC(ev.date);
+    const curTotalBefore = getTotalCash();
 
     // 計算閒置現金池在 [lastCashDate, evDate] 期間的基準利息
-    if (evDate > lastCashDate && cashPool > 0) {
+    if (evDate > lastCashDate && curTotalBefore > 0 && deficit === 0) {
       const days = diffDaysUTC(lastCashDate, evDate);
-      const idleInt = Math.round(cashPool * (reinvestRate / 100) * (days / 365));
-      cashPool += idleInt;
+      const idleInt = Math.round(curTotalBefore * (reinvestRate / 100) * (days / 365));
+      applyIdleInterest(idleInt);
       idleReinvestInterest += idleInt;
     }
     lastCashDate = evDate;
 
     if (ev.type === 'initial_cash') {
-      cashPool += ev.amount;
+      addBankCash(ev.bankCode, ev.amount);
       timeline.push({
         date: ev.date,
         type: 'initial_cash',
-        title: '納入初始可用活存資金',
+        bankCode: ev.bankCode,
+        title: `納入可用活存資金（${ev.bankCode === 'OTHER' ? '未指定銀行' : ev.bankCode}）`,
         delta: ev.amount,
-        cashAfter: cashPool,
-        detail: '排程起點可用現金池（未鎖定前按基準利率計息）',
+        cashAfter: getTotalCash() - deficit,
+        detail: '排程起點可用現金（未鎖定前按基準利率計息）',
       });
     } else if (ev.type === 'early_break' || ev.type === 'maturity' || ev.type === 'monthly_interest') {
-      cashPool += ev.amount;
+      let inflow = ev.amount;
+      if (deficit > 0) {
+        const cover = Math.min(deficit, inflow);
+        deficit -= cover;
+        inflow -= cover;
+      }
+      addBankCash(ev.bankCode, inflow);
       timeline.push({
         date: ev.date,
         type: ev.type,
+        bankCode: ev.bankCode,
         title:
           ev.type === 'early_break'
             ? `提前解約「${ev.deposit.name}」（存滿 ${ev.fullMonths} 月）`
@@ -257,42 +348,49 @@ export function simulateJointSchedule(
             ? `「${ev.deposit.name}」自然到期入帳`
             : `「${ev.deposit.name}」月領息入帳`,
         delta: ev.amount,
-        cashAfter: cashPool,
+        cashAfter: getTotalCash() - deficit,
         detail:
           ev.type === 'early_break'
             ? `實得 ${ev.amount.toLocaleString()}（放棄原到期息 ${ev.earlyLoss.toLocaleString()}）`
             : '',
       });
     } else if (ev.type === 'cash_need') {
-      const shortfall = Math.max(0, ev.amount - cashPool);
+      const availTotal = getTotalCash();
+      const shortfall = Math.max(0, ev.amount - availTotal);
       if (shortfall > 0) {
         feasible = false;
         maxShortfall = Math.max(maxShortfall, shortfall);
+        deductForCashNeed(availTotal, ev.date);
+        deficit += shortfall;
+      } else {
+        deductForCashNeed(ev.amount, ev.date);
       }
-      cashPool -= ev.amount;
       timeline.push({
         date: ev.date,
         type: 'cash_need',
         title: `支付用錢需求「${ev.need.name || '用款'}」`,
         delta: -ev.amount,
-        cashAfter: cashPool,
-        detail: shortfall > 0 ? `資金不足，缺口 NT$ ${shortfall.toLocaleString()}` : '資金充足',
+        cashAfter: getTotalCash() - deficit,
+        detail: shortfall > 0 ? `資金不足，缺口 NT$ ${shortfall.toLocaleString()}` : '資金充足（已優先保留新資金來源）',
       });
     } else if (ev.type === 'promo_maturity') {
-      cashPool += ev.amount;
+      addBankCash(ev.promo.bankCode || 'OTHER', ev.amount);
       timeline.push({
         date: ev.date,
         type: 'promo_maturity',
+        bankCode: ev.promo.bankCode || 'OTHER',
         title: `優利方案「${ev.promo.name}」到期領回本息`,
         delta: ev.amount,
-        cashAfter: cashPool,
+        cashAfter: getTotalCash() - deficit,
         detail: `含優利利息 NT$ ${ev.interest.toLocaleString()}`,
       });
     }
 
-    // 在任何現金流入或 promo_check 後，檢查是否有開放中且划算 (rate > reinvestRate) 的優利方案可投入
+    // 在任何現金流入或 promo_check 後，檢查是否有開放中且划算的優利方案可投入
+    const totalNow = getTotalCash();
     if (
-      cashPool > 0 &&
+      totalNow > 0 &&
+      deficit === 0 &&
       (ev.type === 'initial_cash' ||
         ev.type === 'early_break' ||
         ev.type === 'maturity' ||
@@ -300,7 +398,6 @@ export function simulateJointSchedule(
         ev.type === 'promo_check' ||
         ev.type === 'promo_maturity')
     ) {
-      // 優先選利率最高且即將截止的開放中優利方案
       const openPromos = sortedPromos
         .filter((p) => {
           if (ev.date < p.startDate || ev.date > p.deadline) return false;
@@ -311,40 +408,105 @@ export function simulateJointSchedule(
         .sort((a, b) => b.rate - a.rate || a.deadline.localeCompare(b.deadline));
 
       for (const p of openPromos) {
-        if (cashPool <= 0) break;
+        const curPoolSum = getTotalCash();
+        if (curPoolSum <= 0) break;
         const promoEnd = addMonthsUTC(evDate, p.termMonths);
         const promoEndStr = formatDateUTC(promoEnd);
-        const safeCash = calcSafeInvestable(ev.date, promoEndStr, cashPool, i);
+        const safeCash = calcSafeInvestable(ev.date, promoEndStr, curPoolSum, i);
+
+        // 依「是否限新資金」篩選可用銀行池
+        const targetBank = p.bankCode || '';
+        const otherTargetBanks = getNewFundsTargetBanks(ev.date);
+        const eligibleKeys = Array.from(bankPools.keys())
+          .filter((k) => {
+            if ((bankPools.get(k) || 0) <= 0) return false;
+            if (p.requireNewFunds && targetBank && k === targetBank) return false;
+            return true;
+          })
+          .sort((a, b) => {
+            // 若不限新資金，優先用本行資金（免跨行匯入）
+            if (!p.requireNewFunds && targetBank) {
+              if (a === targetBank && b !== targetBank) return -1;
+              if (b === targetBank && a !== targetBank) return 1;
+            }
+            // 否則優先用「不是其他限新資金方案目標行」的資金
+            const aOtherTarget = otherTargetBanks.has(a) ? 1 : 0;
+            const bOtherTarget = otherTargetBanks.has(b) ? 1 : 0;
+            return aOtherTarget - bOtherTarget;
+          });
+
+        let eligibleSum = 0;
+        for (const k of eligibleKeys) eligibleSum += bankPools.get(k) || 0;
+
         const remainingCap = p.maxAmount > 0 ? Math.max(0, p.maxAmount - p.investedSoFar) : safeCash;
-        const toInvest = Math.min(safeCash, remainingCap);
+        const toInvest = Math.min(safeCash, eligibleSum, remainingCap);
 
         if (toInvest > 0 && toInvest >= p.minAmount) {
+          let remToTake = toInvest;
+          const stepTransfers = [];
+          let ownBankUsed = 0;
+
+          for (const k of eligibleKeys) {
+            if (remToTake <= 0) break;
+            const avail = bankPools.get(k) || 0;
+            if (avail <= 0) continue;
+            const take = Math.min(avail, remToTake);
+            bankPools.set(k, avail - take);
+            remToTake -= take;
+
+            if (targetBank && k !== targetBank) {
+              const tObj = {
+                date: ev.date,
+                fromBankCode: k,
+                toBankCode: targetBank,
+                amount: take,
+                promoName: p.name,
+              };
+              stepTransfers.push(tObj);
+              transfers.push(tObj);
+            } else {
+              ownBankUsed += take;
+            }
+          }
+
           const pInt = Math.round(toInvest * (Math.pow(1 + p.rate / 100 / 12, p.termMonths) - 1));
           p.investedSoFar += toInvest;
-          cashPool -= toInvest;
           totalPromoInterest += pInt;
 
           const entry = {
             date: ev.date,
             promoName: p.name,
+            bankCode: targetBank,
+            requireNewFunds: p.requireNewFunds,
             amount: toInvest,
             rate: p.rate,
             termMonths: p.termMonths,
             interest: pInt,
             maturityDate: promoEndStr,
+            transfers: stepTransfers,
+            ownBankUsed,
           };
           promoEntries.push(entry);
+
+          const transferSummary =
+            stepTransfers.length > 0
+              ? `需匯入：${stepTransfers
+                  .map((t) => `從 ${t.fromBankCode === 'OTHER' ? '他行' : t.fromBankCode} 匯 ${t.amount.toLocaleString()} 至 ${t.toBankCode}`)
+                  .join('、')}`
+              : targetBank
+              ? '使用本行既有資金，無須匯入'
+              : '';
 
           timeline.push({
             date: ev.date,
             type: 'promo_invest',
             title: `轉存優利方案「${p.name}」(${p.rate}% / ${p.termMonths}M)`,
             delta: -toInvest,
-            cashAfter: cashPool,
-            detail: `預計 ${promoEndStr} 到期領息 NT$ ${pInt.toLocaleString()}`,
+            cashAfter: getTotalCash(),
+            transfers: stepTransfers,
+            detail: `${transferSummary ? transferSummary + '｜' : ''}預計 ${promoEndStr} 到期領息 NT$ ${pInt.toLocaleString()}`,
           });
 
-          // 動態插入優利到期事件（保持排序）
           const matEvent = {
             date: promoEndStr,
             priority: 1,
@@ -370,10 +532,11 @@ export function simulateJointSchedule(
   }
 
   // 結算至 horizonDate 的剩餘閒置利息
-  if (horizonDate > lastCashDate && cashPool > 0) {
+  const finalBeforeHorizon = getTotalCash();
+  if (horizonDate > lastCashDate && finalBeforeHorizon > 0 && deficit === 0) {
     const days = diffDaysUTC(lastCashDate, horizonDate);
-    const idleInt = Math.round(cashPool * (reinvestRate / 100) * (days / 365));
-    cashPool += idleInt;
+    const idleInt = Math.round(finalBeforeHorizon * (reinvestRate / 100) * (days / 365));
+    applyIdleInterest(idleInt);
     idleReinvestInterest += idleInt;
   }
 
@@ -381,12 +544,13 @@ export function simulateJointSchedule(
     feasible,
     maxShortfall,
     horizonDate: horizonDateStr,
-    finalCashWealth: cashPool,
+    finalCashWealth: getTotalCash() - deficit,
     totalEarlyLoss,
     totalPromoInterest,
     idleReinvestInterest,
     breakMap: { ...breakMap },
     promoEntries,
+    transfers,
     timeline,
   };
 }
