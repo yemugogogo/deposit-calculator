@@ -547,9 +547,9 @@
       <div class="card">
         <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;">
           <div>
-            <h2 style="margin: 0; font-size: 1rem;">多期用錢需求 × 優利定存聯合排程（當次試算不保存）</h2>
+            <h2 style="margin: 0; font-size: 1rem;">多期用錢需求 × 優利定存聯合排程</h2>
             <p class="text-muted" style="margin: 4px 0 0; font-size: 0.78rem;">
-              同時考量多筆已知用款日期與多個優利方案，自動推算最佳解約日（含滿整月階梯門檻）與剩餘資金投入優利時機，最大化期末總資產。
+              納入可用活存、多筆已知用款日期與多個優利方案，自動推算最佳解約日與優利投入時機；條件與清單會自動快取於本機（或加密保險庫）。
             </p>
           </div>
           <button id="btn-run-joint" type="button" class="btn btn-primary" style="padding: 8px 16px; font-size: 0.85rem;">
@@ -557,7 +557,11 @@
           </button>
         </div>
 
-        <div class="grid-2" style="margin-bottom: 14px;">
+        <div class="grid-3" style="margin-bottom: 14px;">
+          <div class="form-group" style="margin: 0;">
+            <label for="inp-joint-cash" class="form-label">可用活存資金 (NT$)</label>
+            <input id="inp-joint-cash" type="number" class="form-control tabular-nums" min="0" step="10000" value="0" />
+          </div>
           <div class="form-group" style="margin: 0;">
             <label for="inp-joint-reinvest" class="form-label">閒置 / 到期後再投資基準年率 (%)</label>
             <input id="inp-joint-reinvest" type="number" class="form-control tabular-nums" min="0" max="20" step="0.05" value="1.60" />

@@ -62,13 +62,82 @@ function getTodayStr() {
   return `${y}-${m}-${d}`;
 }
 
+const DEFAULT_JOINT_NEEDS = [
+  { id: 'n1', name: '年前資金需求', date: '2026-12-28', amount: 200000 },
+  { id: 'n2', name: '春季繳款需求', date: '2027-02-01', amount: 250000 },
+];
+
+const DEFAULT_JOINT_PROMOS = [
+  {
+    id: 'p1',
+    name: '新春優利 2.8%',
+    startDate: '2026-12-18',
+    deadline: '2027-01-10',
+    rate: 2.8,
+    termMonths: 6,
+    minAmount: 100000,
+    maxAmount: 500000,
+  },
+];
+
+let jointInitialCash = 0;
+let jointReinvestRate = 1.6;
+let jointRateRule = 'board_80';
+let jointNeeds = DEFAULT_JOINT_NEEDS.map((n) => ({ ...n }));
+let jointPromos = DEFAULT_JOINT_PROMOS.map((p) => ({ ...p }));
+
+function syncJointInputsFromState() {
+  const cashEl = document.getElementById('inp-joint-cash');
+  const reinvEl = document.getElementById('inp-joint-reinvest');
+  const ruleEl = document.getElementById('inp-joint-rule');
+  if (cashEl) cashEl.value = String(jointInitialCash);
+  if (reinvEl) reinvEl.value = String(jointReinvestRate);
+  if (ruleEl) ruleEl.value = jointRateRule;
+}
+
+function buildStatePayload() {
+  return {
+    version: 2,
+    deposits,
+    jointConfig: {
+      initialCash: jointInitialCash,
+      reinvestRate: jointReinvestRate,
+      rateRule: jointRateRule,
+      needs: jointNeeds,
+      promos: jointPromos,
+    },
+  };
+}
+
+function applyLoadedState(parsed) {
+  if (Array.isArray(parsed)) {
+    deposits = parsed;
+    return true;
+  }
+  if (parsed && Array.isArray(parsed.deposits)) {
+    deposits = parsed.deposits;
+    if (parsed.jointConfig && typeof parsed.jointConfig === 'object') {
+      const jc = parsed.jointConfig;
+      jointInitialCash = Math.max(0, Number(jc.initialCash) || 0);
+      jointReinvestRate = Number.isFinite(Number(jc.reinvestRate)) ? Number(jc.reinvestRate) : 1.6;
+      jointRateRule = jc.rateRule === 'original_80' ? 'original_80' : 'board_80';
+      if (Array.isArray(jc.needs)) jointNeeds = jc.needs;
+      if (Array.isArray(jc.promos)) jointPromos = jc.promos;
+      syncJointInputsFromState();
+    }
+    return true;
+  }
+  return false;
+}
+
 async function saveDeposits() {
+  const payload = buildStatePayload();
   if (activePassphrase) {
-    const vault = await encryptVaultData(deposits, activePassphrase);
+    const vault = await encryptVaultData(payload, activePassphrase);
     localStorage.setItem(STORAGE_VAULT_KEY, JSON.stringify(vault));
     localStorage.removeItem(STORAGE_PLAIN_KEY);
   } else {
-    localStorage.setItem(STORAGE_PLAIN_KEY, JSON.stringify(deposits));
+    localStorage.setItem(STORAGE_PLAIN_KEY, JSON.stringify(payload));
     localStorage.removeItem(STORAGE_VAULT_KEY);
   }
   updateVaultStatusUI();
@@ -92,13 +161,16 @@ function loadInitialState() {
   const plainRaw = localStorage.getItem(STORAGE_PLAIN_KEY);
   if (plainRaw) {
     try {
-      deposits = JSON.parse(plainRaw);
+      const parsed = JSON.parse(plainRaw);
+      if (!applyLoadedState(parsed)) {
+        deposits = [...SAMPLE_DEPOSITS];
+      }
     } catch {
       deposits = [...SAMPLE_DEPOSITS];
     }
   } else {
     deposits = [...SAMPLE_DEPOSITS];
-    localStorage.setItem(STORAGE_PLAIN_KEY, JSON.stringify(deposits));
+    localStorage.setItem(STORAGE_PLAIN_KEY, JSON.stringify(buildStatePayload()));
   }
 }
 
@@ -681,24 +753,6 @@ function renderPromoTab() {
   }
 }
 
-let jointNeeds = [
-  { id: 'n1', name: '年前資金需求', date: '2026-12-28', amount: 200000 },
-  { id: 'n2', name: '春季繳款需求', date: '2027-02-01', amount: 250000 },
-];
-
-let jointPromos = [
-  {
-    id: 'p1',
-    name: '新春優利 2.8%',
-    startDate: '2026-12-18',
-    deadline: '2027-01-10',
-    rate: 2.8,
-    termMonths: 6,
-    minAmount: 100000,
-    maxAmount: 500000,
-  },
-];
-
 function renderJointNeeds() {
   const wrap = document.getElementById('joint-needs-list');
   if (jointNeeds.length === 0) {
@@ -752,13 +806,15 @@ function renderJointTab() {
   renderJointPromos();
 
   const planStartDate = getTodayStr();
-  const reinvestRate = Number(document.getElementById('inp-joint-reinvest').value) || 0;
-  const rateRule = document.getElementById('inp-joint-rule').value;
+  jointInitialCash = Math.max(0, Number(document.getElementById('inp-joint-cash').value) || 0);
+  jointReinvestRate = Number(document.getElementById('inp-joint-reinvest').value) || 0;
+  jointRateRule = document.getElementById('inp-joint-rule').value;
 
   const result = solveJointCashflowAndPromo(deposits, jointNeeds, jointPromos, {
     planStartDate,
-    reinvestRate,
-    rateRule,
+    initialCash: jointInitialCash,
+    reinvestRate: jointReinvestRate,
+    rateRule: jointRateRule,
   });
 
   const banner = document.getElementById('joint-verdict-banner');
@@ -768,9 +824,9 @@ function renderJointTab() {
   const best = result.best;
   const breakEntries = Object.entries(best.breakMap);
 
-  if (deposits.length === 0) {
+  if (deposits.length === 0 && jointInitialCash <= 0) {
     banner.className = 'alert-banner';
-    banner.textContent = '目前尚無定存資料，請先於「1. 定存清單與新增」加入定存。';
+    banner.textContent = '目前尚無定存與可用活存資料，請先新增定存或輸入可用活存資金。';
     cardsEl.innerHTML = '';
     tbody.innerHTML = '';
     return;
@@ -778,10 +834,10 @@ function renderJointTab() {
 
   if (!best.feasible) {
     banner.className = 'alert-banner error';
-    banner.innerHTML = `<div><strong>⚠️ 現有定存總額不足以支應所有用錢需求！</strong>即使提前解約仍存在最大資金缺口 <strong>${fmtTWD(best.maxShortfall)}</strong>，請檢查用款日期或金額。</div>`;
+    banner.innerHTML = `<div><strong>⚠️ 現有資金不足以支應所有用錢需求！</strong>即使納入活存與提前解約仍存在最大資金缺口 <strong>${fmtTWD(best.maxShortfall)}</strong>，請檢查用款日期或金額。</div>`;
   } else if (breakEntries.length === 0) {
     banner.className = 'alert-banner success';
-    banner.innerHTML = `<div><strong>✅ 最佳策略：無須提前解約！</strong>現有定存自然到期即可滿足全部用款需求，並可承作 <strong>${best.promoEntries.length}</strong> 次優利方案（較無優利方案期末多賺 <strong>+${fmtTWD(Math.max(0, result.netGainVsBaseline))}</strong>）。</div>`;
+    banner.innerHTML = `<div><strong>✅ 最佳策略：無須提前解約！</strong>現有活存與定存自然到期即可滿足全部用款需求，並可承作 <strong>${best.promoEntries.length}</strong> 次優利方案（較無優利方案期末多賺 <strong>+${fmtTWD(Math.max(0, result.netGainVsBaseline))}</strong>）。</div>`;
   } else {
     const breakText = breakEntries
       .map(([id, dt]) => {
@@ -790,7 +846,7 @@ function renderJointTab() {
       })
       .join('；');
     banner.className = 'alert-banner success';
-    banner.innerHTML = `<div><strong>💡 最佳聯合排程：</strong>建議 ${breakText}，即可滿足全部用款並把握優利方案（期末總資產 <strong>${fmtTWD(best.finalCashWealth)}</strong>，較不調度淨多賺 <strong class="text-success">+${fmtTWD(result.netGainVsBaseline)}</strong>）。</div>`;
+    banner.innerHTML = `<div><strong>💡 最佳聯合排程：</strong>建議 ${breakText}，搭配可用活存 <strong>${fmtTWD(jointInitialCash)}</strong>，即可滿足全部用款並把握優利方案（期末總資產 <strong>${fmtTWD(best.finalCashWealth)}</strong>，較不調度淨多賺 <strong class="text-success">+${fmtTWD(result.netGainVsBaseline)}</strong>）。</div>`;
   }
 
   cardsEl.innerHTML = `
@@ -825,6 +881,7 @@ function renderJointTab() {
   }
 
   const typeBadge = (t) => {
+    if (t === 'initial_cash') return '<span class="badge badge-success">可用活存</span>';
     if (t === 'early_break') return '<span class="badge badge-warning">提前解約</span>';
     if (t === 'maturity') return '<span class="badge badge-success">自然到期</span>';
     if (t === 'cash_need') return '<span class="badge badge-error">支付用款</span>';
@@ -884,10 +941,23 @@ document.addEventListener('DOMContentLoaded', () => {
   refreshAll();
   triggerBrowserNotifications();
 
-  // Joint planner listeners
-  document.getElementById('btn-run-joint').addEventListener('click', renderJointTab);
-  document.getElementById('inp-joint-reinvest').addEventListener('input', renderJointTab);
-  document.getElementById('inp-joint-rule').addEventListener('change', renderJointTab);
+  // Joint planner listeners (with auto-cache)
+  document.getElementById('btn-run-joint').addEventListener('click', () => {
+    renderJointTab();
+    saveDeposits();
+  });
+  document.getElementById('inp-joint-cash').addEventListener('input', () => {
+    renderJointTab();
+    saveDeposits();
+  });
+  document.getElementById('inp-joint-reinvest').addEventListener('input', () => {
+    renderJointTab();
+    saveDeposits();
+  });
+  document.getElementById('inp-joint-rule').addEventListener('change', () => {
+    renderJointTab();
+    saveDeposits();
+  });
 
   document.getElementById('btn-add-need').addEventListener('click', () => {
     jointNeeds.push({
@@ -897,6 +967,7 @@ document.addEventListener('DOMContentLoaded', () => {
       amount: 100000,
     });
     renderJointTab();
+    saveDeposits();
   });
 
   document.getElementById('btn-add-promo-plan').addEventListener('click', () => {
@@ -911,6 +982,7 @@ document.addEventListener('DOMContentLoaded', () => {
       maxAmount: 500000,
     });
     renderJointTab();
+    saveDeposits();
   });
 
   document.getElementById('joint-needs-list').addEventListener('input', (e) => {
@@ -918,6 +990,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const field = e.target.dataset.field;
     if (idx === undefined || !field) return;
     jointNeeds[Number(idx)][field] = field === 'amount' ? Number(e.target.value) : e.target.value;
+    saveDeposits();
   });
 
   document.getElementById('joint-needs-list').addEventListener('click', (e) => {
@@ -925,6 +998,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!del) return;
     jointNeeds.splice(Number(del.dataset.delNeed), 1);
     renderJointTab();
+    saveDeposits();
   });
 
   document.getElementById('joint-promos-list').addEventListener('input', (e) => {
@@ -933,6 +1007,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (idx === undefined || !field) return;
     const isNum = ['rate', 'termMonths', 'minAmount', 'maxAmount'].includes(field);
     jointPromos[Number(idx)][field] = isNum ? Number(e.target.value) : e.target.value;
+    saveDeposits();
   });
 
   document.getElementById('joint-promos-list').addEventListener('click', (e) => {
@@ -940,6 +1015,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!del) return;
     jointPromos.splice(Number(del.dataset.delPromo), 1);
     renderJointTab();
+    saveDeposits();
   });
 
   // Promo reactive inputs
@@ -970,7 +1046,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const errEl = document.getElementById('unlock-error');
     try {
       const vaultObj = JSON.parse(localStorage.getItem(STORAGE_VAULT_KEY));
-      deposits = await decryptVaultData(vaultObj, pass);
+      const restored = await decryptVaultData(vaultObj, pass);
+      if (!applyLoadedState(restored)) throw new Error('資料格式不符');
       activePassphrase = pass;
       errEl.classList.add('hidden');
       document.getElementById('inp-unlock-pass').value = '';
@@ -988,6 +1065,10 @@ document.addEventListener('DOMContentLoaded', () => {
     localStorage.removeItem(STORAGE_PLAIN_KEY);
     activePassphrase = null;
     deposits = [...SAMPLE_DEPOSITS];
+    jointInitialCash = 0;
+    jointNeeds = DEFAULT_JOINT_NEEDS.map((n) => ({ ...n }));
+    jointPromos = DEFAULT_JOINT_PROMOS.map((p) => ({ ...p }));
+    syncJointInputsFromState();
     document.getElementById('lock-overlay').classList.add('hidden');
     saveDeposits();
     refreshAll();
@@ -996,6 +1077,10 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-lock-now').addEventListener('click', () => {
     if (!activePassphrase) return;
     deposits = [];
+    jointInitialCash = 0;
+    jointNeeds = [];
+    jointPromos = [];
+    syncJointInputsFromState();
     activePassphrase = null;
     document.getElementById('lock-overlay').classList.remove('hidden');
     refreshAll();
@@ -1189,7 +1274,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-gen-sync').addEventListener('click', async () => {
     const pass = document.getElementById('inp-sync-pass').value;
     try {
-      const token = await exportSyncToken(deposits, pass);
+      const token = await exportSyncToken(buildStatePayload(), pass);
       document.getElementById('txt-sync-token').value = token;
       if (navigator.clipboard) {
         await navigator.clipboard.writeText(token).catch(() => {});
@@ -1207,12 +1292,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const token = document.getElementById('txt-sync-token').value;
     try {
       const restored = await importSyncToken(token, pass);
-      if (!Array.isArray(restored)) throw new Error('資料格式不符');
-      deposits = restored;
+      if (!applyLoadedState(restored)) throw new Error('資料格式不符');
       await saveDeposits();
       refreshAll();
       syncFeedback.className = 'text-success';
-      syncFeedback.textContent = `成功解密並匯入 ${deposits.length} 筆定存！`;
+      syncFeedback.textContent = `成功解密並匯入 ${deposits.length} 筆定存與排程設定！`;
     } catch (err) {
       syncFeedback.className = 'text-error';
       syncFeedback.textContent = err.message;
@@ -1222,7 +1306,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-download-vault').addEventListener('click', async () => {
     const pass = document.getElementById('inp-sync-pass').value;
     try {
-      const vault = await encryptVaultData(deposits, pass);
+      const vault = await encryptVaultData(buildStatePayload(), pass);
       downloadFile(`twd-vault-${getTodayStr()}.twdvault`, JSON.stringify(vault, null, 2), 'application/json');
       syncFeedback.className = 'text-success';
       syncFeedback.textContent = '已下載加密保險庫檔案！';
@@ -1240,12 +1324,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const text = await file.text();
       const vaultObj = JSON.parse(text);
       const restored = await decryptVaultData(vaultObj, pass);
-      if (!Array.isArray(restored)) throw new Error('資料格式不符');
-      deposits = restored;
+      if (!applyLoadedState(restored)) throw new Error('資料格式不符');
       await saveDeposits();
       refreshAll();
       syncFeedback.className = 'text-success';
-      syncFeedback.textContent = `成功從檔案解密並匯入 ${deposits.length} 筆定存！`;
+      syncFeedback.textContent = `成功從檔案解密並匯入 ${deposits.length} 筆定存與排程設定！`;
     } catch (err) {
       syncFeedback.className = 'text-error';
       syncFeedback.textContent = err.message;

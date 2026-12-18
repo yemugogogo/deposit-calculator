@@ -176,6 +176,16 @@ export function simulateJointSchedule(
     events.push({ date: p.deadline, priority: 3, type: 'promo_check', promo: p });
   }
 
+  const initialCash = Math.max(0, Math.round(Number(options.initialCash) || 0));
+  if (initialCash > 0) {
+    events.push({
+      date: planStartStr,
+      priority: 0,
+      type: 'initial_cash',
+      amount: initialCash,
+    });
+  }
+
   events.sort((a, b) => a.date.localeCompare(b.date) || a.priority - b.priority);
 
   // 計算「若在 curDate 把錢鎖進 promoEndDate，到 promoEndDate 前是否會導致未來用錢缺口」
@@ -225,7 +235,17 @@ export function simulateJointSchedule(
     }
     lastCashDate = evDate;
 
-    if (ev.type === 'early_break' || ev.type === 'maturity' || ev.type === 'monthly_interest') {
+    if (ev.type === 'initial_cash') {
+      cashPool += ev.amount;
+      timeline.push({
+        date: ev.date,
+        type: 'initial_cash',
+        title: '納入初始可用活存資金',
+        delta: ev.amount,
+        cashAfter: cashPool,
+        detail: '排程起點可用現金池（未鎖定前按基準利率計息）',
+      });
+    } else if (ev.type === 'early_break' || ev.type === 'maturity' || ev.type === 'monthly_interest') {
       cashPool += ev.amount;
       timeline.push({
         date: ev.date,
@@ -273,7 +293,8 @@ export function simulateJointSchedule(
     // 在任何現金流入或 promo_check 後，檢查是否有開放中且划算 (rate > reinvestRate) 的優利方案可投入
     if (
       cashPool > 0 &&
-      (ev.type === 'early_break' ||
+      (ev.type === 'initial_cash' ||
+        ev.type === 'early_break' ||
         ev.type === 'maturity' ||
         ev.type === 'monthly_interest' ||
         ev.type === 'promo_check' ||

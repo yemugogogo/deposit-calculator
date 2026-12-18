@@ -393,3 +393,45 @@ test('資金與優利聯合排程：自動排程解約時點與優利轉存，�
   assert.ok(res.best.promoEntries.length >= 1);
   assert.ok(res.best.finalCashWealth > res.baselineNoPromo.finalCashWealth);
 });
+
+test('聯合排程納入初始可用活存資金：可減少解約並將餘額自動投入優利方案', () => {
+  const deposits = [
+    {
+      id: 'd_locked',
+      name: '高利定存',
+      principal: 300000,
+      annualRate: 2.5,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-11-01',
+    },
+  ];
+  const cashNeeds = [
+    { id: 'n1', name: '近期用款', date: '2026-12-25', amount: 120000 },
+  ];
+  const promoPlans = [
+    {
+      id: 'p1',
+      name: '優利 2.8%',
+      startDate: '2026-12-18',
+      deadline: '2027-01-10',
+      rate: 2.8,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 500000,
+    },
+  ];
+
+  // 若活存有 250,000，足夠付 120,000 用款且剩餘 ~130,000 可投入優利，完全不必解約高利定存
+  const res = solveJointCashflowAndPromo(deposits, cashNeeds, promoPlans, {
+    planStartDate: '2026-12-18',
+    initialCash: 250000,
+    reinvestRate: 1.6,
+  });
+
+  assert.equal(res.best.feasible, true);
+  assert.equal(Object.keys(res.best.breakMap).length, 0);
+  assert.equal(res.best.timeline[0].type, 'initial_cash');
+  assert.ok(res.best.promoEntries.length >= 1);
+  assert.ok(res.best.promoEntries[0].amount >= 120000);
+});
