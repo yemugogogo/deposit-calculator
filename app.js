@@ -906,39 +906,56 @@ function renderJointPromos() {
     .join('');
 }
 
-function renderJointDesignatedPairs() {
+function renderJointDesignatedPairs(best = null) {
   const wrap = document.getElementById('joint-designated-list');
   if (!wrap) return;
   const pairs = getRequiredTransferPairs(deposits, jointPromos, {
     cashBuckets: jointCashBuckets,
     brokerage: jointBrokerage,
     transit: jointTransit,
+    actualTransfers: best ? best.transfers : [],
+    actualDcaTransfers: best ? best.dcaTransfers : [],
   });
   if (pairs.length === 0) {
     wrap.innerHTML =
       '<div class="text-muted" style="font-size: 0.78rem;">目前尚無需跨行調度的銀行路徑（同銀行互轉免約定）。</div>';
     return;
   }
-  wrap.innerHTML = pairs
-    .map((p) => {
-      const checked = Boolean(jointDesignatedPairs[p.key]);
-      return `
+  const usedPairs = pairs.filter((p) => p.usedCount > 0);
+  const unboundUsed = usedPairs.filter((p) => !jointDesignatedPairs[p.key]);
+  const summaryHtml = `<div style="width: 100%; font-size: 0.76rem; margin-bottom: 4px;" class="text-muted">
+    共 <strong>${pairs.length}</strong> 條跨行路徑（本次排程實際會用到 <strong>${usedPairs.length}</strong> 條；其中 <strong class="${
+    unboundUsed.length > 0 ? 'text-error' : 'text-success'
+  }">${unboundUsed.length}</strong> 條尚未約定，需等 2 營業日）
+  </div>`;
+
+  wrap.innerHTML =
+    summaryHtml +
+    pairs
+      .map((p) => {
+        const checked = Boolean(jointDesignatedPairs[p.key]);
+        return `
         <label style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid ${
-          checked ? 'var(--primary)' : 'var(--border)'
+          checked ? 'var(--primary)' : p.usedCount > 0 ? 'var(--warning, #d97706)' : 'var(--border)'
         }; border-radius: 8px; background: ${
-        checked ? 'rgba(37, 99, 235, 0.06)' : 'var(--bg-card)'
-      }; cursor: pointer; font-size: 0.8rem;" title="${escapeHTML(p.reason)}">
+          checked ? 'rgba(37, 99, 235, 0.06)' : 'var(--bg-card)'
+        }; cursor: pointer; font-size: 0.8rem;" title="${escapeHTML(p.reason)}">
           <input type="checkbox" data-designated-key="${escapeHTML(p.key)}" ${checked ? 'checked' : ''} />
           <span><strong>${escapeHTML(formatBankLabel(p.fromBankCode))}</strong> → <strong>${escapeHTML(
-        formatBankLabel(p.toBankCode)
-      )}</strong></span>
+          formatBankLabel(p.toBankCode)
+        )}</strong></span>
+          ${
+            p.usedCount > 0
+              ? `<span class="badge badge-primary" style="font-size: 0.68rem;">本次用到 ${p.usedCount} 次</span>`
+              : ''
+          }
           <span class="badge ${checked ? 'badge-success' : 'badge-warning'}" style="font-size: 0.7rem;">
             ${checked ? '已約定・當日' : '未約定・2營業日'}
           </span>
         </label>
       `;
-    })
-    .join('');
+      })
+      .join('');
 }
 
 function renderJointTab() {
@@ -960,7 +977,6 @@ function renderJointTab() {
     bankCode: document.getElementById('inp-transit-bank').value || '812',
     freeTransfersPerMonth: Math.max(1, Number(document.getElementById('inp-transit-free').value) || 10),
   };
-  renderJointDesignatedPairs();
 
   const totalLiquidCash = jointCashBuckets.reduce((s, b) => s + Math.max(0, Number(b.amount) || 0), 0);
 
@@ -983,6 +999,7 @@ function renderJointTab() {
   const tbody = document.getElementById('joint-timeline-tbody');
 
   const best = result.best;
+  renderJointDesignatedPairs(best);
   const breakEntries = Object.entries(best.breakMap);
 
   if (deposits.length === 0 && totalLiquidCash <= 0) {

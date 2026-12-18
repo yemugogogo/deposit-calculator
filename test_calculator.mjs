@@ -970,6 +970,66 @@ test('優利資金來源排序：大額活存銀行優先撥款，避免浪費�
   assert.equal(res.best.transfers.length, 2);
 });
 
+test('轉運銀行月限額檢核：未超過轉帳限制經轉運銀行分撥，超過限制則改為直轉目標行，並完整列出需綁約定帳號項目', () => {
+  const promos = [
+    {
+      id: 'p_lim',
+      name: '連線優利 3.0%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-18',
+      deadline: '2026-12-31',
+      rate: 3.0,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 500000,
+    },
+  ];
+  const cashBuckets = [
+    { id: 'c1', bankCode: '004', amount: 200000 },
+    { id: 'c2', bankCode: '700', amount: 150000 },
+    { id: 'c3', bankCode: '822', amount: 100000 },
+  ];
+
+  // 轉運銀行 812 當月只有 2 次免費跨轉額度：
+  // 004 (20萬) 與 700 (15萬) 應經 812 轉運分撥至 823（用完 812 的 2 次）；
+  // 第 3 筆 822 (10萬) 因 812 已滿額，應改由 822 直接匯入 823，達成全程 0 手續費
+  const res = solveJointCashflowAndPromo([], [], promos, {
+    planStartDate: '2026-12-18',
+    cashBuckets,
+    transit: { enabled: true, bankCode: '812', freeTransfersPerMonth: 2 },
+    designatedPairs: { '004|812': true, '700|812': true, '812|823': true, '822|823': true },
+    reinvestRate: 1.6,
+    preferZeroFee: true,
+  });
+
+  assert.equal(res.best.feasible, true);
+  assert.equal(res.best.totalTransferFees, 0);
+
+  // 004 與 700 走 812 轉運
+  assert.ok(res.best.transfers.some((t) => t.fromBankCode === '004' && t.toBankCode === '812'));
+  assert.ok(res.best.transfers.some((t) => t.fromBankCode === '700' && t.toBankCode === '812'));
+  // 812 分撥至 823 共 2 筆（未超限）
+  const from812 = res.best.transfers.filter((t) => t.fromBankCode === '812' && t.toBankCode === '823');
+  assert.equal(from812.length, 2);
+  // 第 3 筆 822 改直轉 823
+  assert.ok(res.best.transfers.some((t) => t.fromBankCode === '822' && t.toBankCode === '823'));
+
+  // 約定帳號清單應包含實際用到的直轉路徑 822|823 與轉運路徑 004|812, 700|812, 812|823
+  const pairs = getRequiredTransferPairs([], promos, {
+    cashBuckets,
+    transit: { enabled: true, bankCode: '812', freeTransfersPerMonth: 2 },
+    actualTransfers: res.best.transfers,
+  });
+  const p822 = pairs.find((p) => p.key === '822|823');
+  assert.ok(p822);
+  assert.equal(p822.usedCount, 1);
+  const p812 = pairs.find((p) => p.key === '812|823');
+  assert.ok(p812);
+  assert.equal(p812.usedCount, 2);
+});
+
+
 
 
 

@@ -145,14 +145,31 @@ export function getRequiredTransferPairs(deposits = [], promoPlans = [], options
     }
   }
 
+  const usedCountMap = new Map();
+  for (const t of options.actualTransfers || []) {
+    if (!t.fromBankCode || !t.toBankCode || t.fromBankCode === t.toBankCode) continue;
+    if (t.fromBankCode === 'OTHER' || t.toBankCode === 'OTHER') continue;
+    addPair(t.fromBankCode, t.toBankCode, t.promoName || '跨行排程匯款');
+    const k = `${t.fromBankCode}|${t.toBankCode}`;
+    usedCountMap.set(k, (usedCountMap.get(k) || 0) + 1);
+  }
+  for (const d of options.actualDcaTransfers || []) {
+    if (!d.fromBankCode || !d.toBankCode || d.fromBankCode === d.toBankCode) continue;
+    if (d.fromBankCode === 'OTHER' || d.toBankCode === 'OTHER' || d.toBankCode === 'BROKERAGE') continue;
+    addPair(d.fromBankCode, d.toBankCode, '定期定額轉入證券戶');
+    const k = `${d.fromBankCode}|${d.toBankCode}`;
+    usedCountMap.set(k, (usedCountMap.get(k) || 0) + 1);
+  }
+
   return Array.from(pairMap.values())
     .map((item) => ({
       key: item.key,
       fromBankCode: item.fromBankCode,
       toBankCode: item.toBankCode,
       reason: Array.from(item.reasons).join('、'),
+      usedCount: usedCountMap.get(item.key) || 0,
     }))
-    .sort((a, b) => a.key.localeCompare(b.key));
+    .sort((a, b) => b.usedCount - a.usedCount || a.key.localeCompare(b.key));
 }
 
 /**
@@ -535,12 +552,20 @@ export function simulateJointSchedule(
     const arrivalDate = designated ? dateStr : addBusinessDaysTW(dateStr, 2);
     return { isDesignated: designated, waitBusinessDays, arrivalDate };
   };
+  const hasTransitQuota = (dateStr) => {
+    if (!transit || !transitBank) return false;
+    const ym = dateStr.slice(0, 7);
+    const used = freeTransferUsed.get(`${transitBank}|${ym}`) || 0;
+    return used < transitFreeLimit;
+  };
   const getPromoArrivalDate = (fromCode, targetBank, dateStr) => {
     if (!targetBank || fromCode === targetBank) return dateStr;
     if (transit && fromCode !== transitBank && targetBank !== transitBank) {
       const hop1 = calcTransferTiming(fromCode, transitBank, dateStr);
-      const hop2 = calcTransferTiming(transitBank, targetBank, hop1.arrivalDate);
-      return hop2.arrivalDate;
+      if (hasTransitQuota(hop1.arrivalDate)) {
+        const hop2 = calcTransferTiming(transitBank, targetBank, hop1.arrivalDate);
+        return hop2.arrivalDate;
+      }
     }
     return calcTransferTiming(fromCode, targetBank, dateStr).arrivalDate;
   };
@@ -930,7 +955,13 @@ export function simulateJointSchedule(
             remToTake -= take;
 
             if (targetBank && k !== targetBank) {
-              if (transit && k !== transitBank && targetBank !== transitBank) {
+              const hop1CheckTiming = transit && k !== transitBank && targetBank !== transitBank
+                ? calcTransferTiming(k, transitBank, ev.date)
+                : null;
+              const canUseTransitForK = Boolean(
+                hop1CheckTiming && hasTransitQuota(hop1CheckTiming.arrivalDate)
+              );
+              if (canUseTransitForK) {
                 // 轉運銀行模式：若該行同時有當月待轉證券利息，連同本金一起先轉至轉運銀行（僅用 k 的 1 次免費額度）
                 const accK = brokerage ? accruedInterestByBank.get(k) || 0 : 0;
                 const availAfterTake = bankPools.get(k) || 0;
@@ -1134,7 +1165,7 @@ export function simulateJointSchedule(
       }
 
       // 若啟用轉運銀行與證券戶：當某銀行來到本月最後一筆利息入帳日（<= dcaDay）且尚有未轉利息，集中轉入轉運銀行
-      if (transit && brokerage) {
+      if (transit && brokerage && (!preferZeroFee || hasTransitQuota(ev.date))) {
         const curYm = ev.date.slice(0, 7);
         const safeAll = calcSafeInvestable(ev.date, horizonDateStr, getTotalCash(), i);
         let remSafeSweep = safeAll;
