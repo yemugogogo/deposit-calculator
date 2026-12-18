@@ -939,32 +939,39 @@ function renderJointDesignatedPairs(best = null) {
       '<div class="text-muted" style="font-size: 0.78rem;">目前尚無需跨行調度的銀行路徑（同銀行互轉免約定）。</div>';
     return;
   }
+  const needBindingPairs = pairs.filter((p) => !p.interestOnlyPath);
   const usedPairs = pairs.filter((p) => p.usedCount > 0);
   const interestOnlyCount = usedPairs.filter((p) => p.interestOnlyPath).length;
-  const unboundUsed = usedPairs.filter((p) => !p.interestOnlyPath && !jointDesignatedPairs[p.key]);
+  const usedNeedBinding = needBindingPairs.filter((p) => p.usedCount > 0);
+  const unboundUsed = usedNeedBinding.filter((p) => !jointDesignatedPairs[p.key]);
+
+  if (needBindingPairs.length === 0) {
+    wrap.innerHTML = `<div class="text-success" style="font-size: 0.78rem;">本次排程跨行路徑皆為僅利息轉入（共 ${interestOnlyCount} 條免綁約定），無需設定約定轉帳帳戶。</div>`;
+    return;
+  }
+
   const summaryHtml = `<div style="width: 100%; font-size: 0.76rem; margin-bottom: 4px;" class="text-muted">
-    共 <strong>${pairs.length}</strong> 條跨行路徑（本次排程實際會用到 <strong>${usedPairs.length}</strong> 條${
-    interestOnlyCount > 0 ? `，其中 <strong class="text-success">${interestOnlyCount}</strong> 條僅利息轉入免綁約定` : ''
-  }；需綁定但尚未約定 <strong class="${
+    需綁定約定路徑共 <strong>${needBindingPairs.length}</strong> 條（本次排程實際會用到 <strong>${usedNeedBinding.length}</strong> 條，尚未約定 <strong class="${
     unboundUsed.length > 0 ? 'text-error' : 'text-success'
-  }">${unboundUsed.length}</strong> 條）
+  }">${unboundUsed.length}</strong> 條${
+    interestOnlyCount > 0 ? `；另有 <strong class="text-success">${interestOnlyCount}</strong> 條僅利息轉入免綁約定已隱藏` : ''
+  }）
   </div>`;
 
   wrap.innerHTML =
     summaryHtml +
-    pairs
+    needBindingPairs
       .map((p) => {
         const checked = Boolean(jointDesignatedPairs[p.key]);
-        const isInterestOnly = Boolean(p.interestOnlyPath);
         return `
         <label style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid ${
-          checked || isInterestOnly
+          checked
             ? 'var(--primary)'
             : p.usedCount > 0
             ? 'var(--warning, #d97706)'
             : 'var(--border)'
         }; border-radius: 8px; background: ${
-          checked || isInterestOnly ? 'rgba(37, 99, 235, 0.06)' : 'var(--bg-card)'
+          checked ? 'rgba(37, 99, 235, 0.06)' : 'var(--bg-card)'
         }; cursor: pointer; font-size: 0.8rem;" title="${escapeHTML(p.reason)}">
           <input type="checkbox" data-designated-key="${escapeHTML(p.key)}" ${checked ? 'checked' : ''} />
           <span><strong>${escapeHTML(formatBankLabel(p.fromBankCode))}</strong> → <strong>${escapeHTML(
@@ -975,8 +982,8 @@ function renderJointDesignatedPairs(best = null) {
               ? `<span class="badge badge-primary" style="font-size: 0.68rem;">本次用到 ${p.usedCount} 次</span>`
               : ''
           }
-          <span class="badge ${isInterestOnly || checked ? 'badge-success' : 'badge-warning'}" style="font-size: 0.7rem;">
-            ${isInterestOnly ? '免綁約定・僅利息' : checked ? '已約定・當日' : '未約定・2營業日'}
+          <span class="badge ${checked ? 'badge-success' : 'badge-warning'}" style="font-size: 0.7rem;">
+            ${checked ? '已約定・當日' : '未約定・2營業日'}
           </span>
         </label>
       `;
