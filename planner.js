@@ -677,9 +677,10 @@ export function simulateJointSchedule(
     }
   };
 
-  // 計算每個 (bankCode, YYYY-MM) 在當月定期定額扣款日 (dcaDay) 前的最後一筆固定利息入帳日
+  // 計算每個 (bankCode, YYYY-MM) 的利息匯集日：優先選當月扣款日 (dcaDay) 前的最後領息日；若當月領息皆在扣款日後，則選當月最後領息日先轉至轉運銀行
   const lastInterestDateMap = new Map();
   if (brokerage) {
+    const afterDcaMap = new Map();
     for (const ev of events) {
       if (
         (ev.type === 'early_break' || ev.type === 'maturity' || ev.type === 'monthly_interest') &&
@@ -690,13 +691,23 @@ export function simulateJointSchedule(
         const lastDayOfMonth = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
         const dcaCutoffDay = Math.min(dcaDay, lastDayOfMonth);
         const evDay = Number(ev.date.slice(8, 10));
+        const k = `${ym}|${ev.bankCode}`;
         if (evDay <= dcaCutoffDay) {
-          const k = `${ym}|${ev.bankCode}`;
           const prev = lastInterestDateMap.get(k);
           if (!prev || ev.date > prev) {
             lastInterestDateMap.set(k, ev.date);
           }
+        } else {
+          const prevAfter = afterDcaMap.get(k);
+          if (!prevAfter || ev.date > prevAfter) {
+            afterDcaMap.set(k, ev.date);
+          }
         }
+      }
+    }
+    for (const [k, dt] of afterDcaMap.entries()) {
+      if (!lastInterestDateMap.has(k)) {
+        lastInterestDateMap.set(k, dt);
       }
     }
   }
@@ -796,6 +807,80 @@ export function simulateJointSchedule(
       const safeRemainingAll = calcSafeInvestable(ev.date, horizonDateStr, getTotalCash(), i);
       let safeBudget = safeRemainingAll;
 
+      // 若啟用轉運銀行且尚有免費額度，先將其他銀行尚未轉運的待轉利息匯集至轉運銀行，再由轉運銀行統一轉入證券戶
+      if (transit && (!preferZeroFee || hasTransitQuota(ev.date))) {
+        const curYm = ev.date.slice(0, 7);
+        let preSweepBudget = safeBudget;
+        for (const [bCode, acc] of Array.from(accruedInterestByBank.entries())) {
+          if (acc <= 0 || preSweepBudget <= 0) continue;
+          if (bCode === transitBank || (brokerageBank && bCode === brokerageBank)) continue;
+          const availInBank = bankPools.get(bCode) || 0;
+          const sweepAmt = Math.min(acc, availInBank, preSweepBudget);
+          if (sweepAmt <= 0) continue;
+
+          const used = freeTransferUsed.get(`${bCode}|${curYm}`) || 0;
+          if (used >= getFreeLimit(bCode) && (preferZeroFee || sweepAmt <= 15)) continue;
+
+          const feeInfo = recordTransferFee(bCode, transitBank, ev.date);
+          totalTransferFees += feeInfo.fee;
+          bankPools.set(bCode, Math.max(0, availInBank - sweepAmt - feeInfo.fee));
+          accruedInterestByBank.set(bCode, Math.max(0, acc - sweepAmt));
+          preSweepBudget -= sweepAmt;
+
+          addBankCash(transitBank, sweepAmt);
+          accruedInterestByBank.set(
+            transitBank,
+            (accruedInterestByBank.get(transitBank) || 0) + sweepAmt
+          );
+          markInterestSwept(bCode, ev.date, sweepAmt, '扣款日匯集至轉運銀行轉入證券戶');
+
+          const hasPrincipalInMonth = transfers.some(
+            (t) =>
+              !t.isInterestOnly &&
+              t.fromBankCode === bCode &&
+              t.toBankCode === transitBank &&
+              t.date.slice(0, 7) === curYm
+          );
+          const sweepTiming = hasPrincipalInMonth
+            ? calcTransferTiming(bCode, transitBank, ev.date)
+            : { isDesignated: true, waitBusinessDays: 0, arrivalDate: ev.date, noDesignatedNeeded: true };
+
+          transfers.push({
+            date: ev.date,
+            fromBankCode: bCode,
+            toBankCode: transitBank,
+            amount: sweepAmt,
+            fromBankBalanceBefore: availInBank,
+            fromBankBalanceAfter: bankPools.get(bCode) || 0,
+            promoName: '月利息匯集至轉運銀行',
+            isInterestOnly: true,
+            noDesignatedNeeded: Boolean(sweepTiming.noDesignatedNeeded),
+            isFree: feeInfo.isFree,
+            fee: feeInfo.fee,
+            isDesignated: sweepTiming.isDesignated,
+            waitBusinessDays: sweepTiming.waitBusinessDays,
+            arrivalDate: sweepTiming.arrivalDate,
+          });
+          timeline.push({
+            date: ev.date,
+            type: 'transit_sweep',
+            bankCode: bCode,
+            title: `匯集月領息至轉運銀行（從 ${bCode} 轉出累計總息至 ${transitBank}）`,
+            delta: 0,
+            cashAfter: getTotalCash() - deficit,
+            detail: `金額 NT$ ${sweepAmt.toLocaleString()}｜${
+              feeInfo.isFree ? '使用本月 1 次免手續費額度' : '⚠️ 手續費 NT$ 15'
+            }｜${
+              sweepTiming.noDesignatedNeeded
+                ? '免綁約定・僅利息轉入（當日到帳）'
+                : sweepTiming.isDesignated
+                ? '已約定・當日到帳'
+                : `未約定・需等 2 營業日（預計 ${sweepTiming.arrivalDate} 到帳）`
+            }（併入轉運銀行轉入證券戶）`,
+          });
+        }
+      }
+
       for (const [bCode, acc] of Array.from(accruedInterestByBank.entries())) {
         if (acc <= 0 || safeBudget <= 0) continue;
         const availInBank = bankPools.get(bCode) || 0;
@@ -809,7 +894,7 @@ export function simulateJointSchedule(
         const usedThisMonth = freeTransferUsed.get(quotaKey) || 0;
         const limitThisBank = getFreeLimit(bCode);
 
-        // 若啟用轉運銀行，且此筆不在轉運銀行也不在證券行，先不直接從一般行跨轉（除非已錯過匯集日且有免費額度）
+        // 若啟用轉運銀行，且此筆不在轉運銀行也不在證券行，先不直接從一般行跨轉（除非轉運額度已滿且有免費額度）
         if (!isIntra && usedThisMonth >= limitThisBank && (preferZeroFee || want <= 15)) {
           continue;
         }

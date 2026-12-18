@@ -1101,6 +1101,42 @@ test('純利息轉入免綁定約定帳戶：單月份來源行→轉運行或�
   assert.equal(pairs.find((p) => p.key === '812|823')?.interestOnlyPath, false);
 });
 
+test('利息全程經轉運銀行路由：即使領息日在扣款日之後（如 28 號領息、14 號扣款），仍先轉入中轉行再由中轉行轉入證券戶', () => {
+  const deposits = [
+    {
+      id: 'd_28',
+      bankCode: '013',
+      name: '國泰28號月息',
+      principal: 500000,
+      annualRate: 1.715,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.MONTHLY_INTEREST,
+      startDate: '2026-09-28', // 每月 28 號領息（晚於 dcaDay=14）
+    },
+  ];
+  const res = solveJointCashflowAndPromo(deposits, [], [], {
+    planStartDate: '2026-12-18',
+    brokerage: { enabled: true, bankCode: '806', dcaDay: 14 },
+    transit: { enabled: true, bankCode: '822', freeTransfersPerMonth: 10 },
+    reinvestRate: 1.6,
+    preferZeroFee: true,
+  });
+
+  assert.equal(res.best.feasible, true);
+  assert.equal(res.best.totalTransferFees, 0);
+
+  // 所有 dcaTransfers 都必須從轉運銀行 (822) 轉入證券戶 (806)，絕不能從 013 直轉 806
+  assert.ok(res.best.dcaTransfers.length >= 1);
+  assert.ok(res.best.dcaTransfers.every((d) => d.fromBankCode === '822' && d.toBankCode === '806'));
+  assert.equal(res.best.dcaTransfers.some((d) => d.fromBankCode === '013'), false);
+
+  // 013 在 12/28 應先轉至 822
+  const sweep1228 = res.best.transfers.find((t) => t.date === '2026-12-28' && t.fromBankCode === '013');
+  assert.ok(sweep1228);
+  assert.equal(sweep1228.toBankCode, '822');
+});
+
+
 
 
 
