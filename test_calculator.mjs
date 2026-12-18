@@ -601,3 +601,138 @@ test('優先 0 手續費模式：同日同銀行活存合併匯出，跨月優�
   const janTransfers = res.best.transfers.filter((t) => t.date === '2027-01-01');
   assert.equal(janTransfers.length, 1);
 });
+
+test('轉運銀行架構：多筆月領息等待最後領息日統一轉運，有優利匯款則併同轉入轉運銀行再分撥至目標銀行與證券戶，達成 0 手續費', () => {
+  // Case A: A銀行 (004) 一個月內有兩筆月領息 (12/05 與 12/15)，dcaDay=25
+  // 應等到 12/15 (最後一筆 <= dcaDay 的領息日) 才統一以 1 筆 transit_sweep 匯入轉運銀行 (812)，再於 12/25 匯入證券戶 (808)
+  const depositsA = [
+    {
+      id: 'd_m1',
+      bankCode: '004',
+      name: '台銀月領息1',
+      principal: 1000000,
+      annualRate: 1.5,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.MONTHLY_INTEREST,
+      startDate: '2026-06-05', // 12/05 領息
+    },
+    {
+      id: 'd_m2',
+      bankCode: '004',
+      name: '台銀月領息2',
+      principal: 500000,
+      annualRate: 1.5,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.MONTHLY_INTEREST,
+      startDate: '2026-06-15', // 12/15 領息
+    },
+  ];
+
+  const resA = solveJointCashflowAndPromo(depositsA, [], [], {
+    planStartDate: '2026-12-01',
+    brokerage: { enabled: true, bankCode: '808', dcaDay: 25 },
+    transit: { enabled: true, bankCode: '812', freeTransfersPerMonth: 10 },
+    reinvestRate: 1.6,
+    preferZeroFee: true,
+  });
+
+  assert.equal(resA.best.feasible, true);
+  assert.equal(resA.best.totalTransferFees, 0);
+
+  const decSweepsA = resA.best.transfers.filter(
+    (t) =>
+      t.promoName === '月利息匯集至轉運銀行' &&
+      t.fromBankCode === '004' &&
+      t.date.startsWith('2026-12')
+  );
+  assert.equal(decSweepsA.length, 1);
+  assert.equal(decSweepsA[0].date, '2026-12-15');
+  assert.equal(decSweepsA[0].toBankCode, '812');
+
+  const decDcaA = resA.best.dcaTransfers.filter((t) => t.date === '2026-12-25');
+  assert.equal(decDcaA.length, 1);
+  assert.equal(decDcaA[0].fromBankCode, '812');
+  assert.equal(decDcaA[0].toBankCode, '808');
+  assert.equal(decDcaA[0].amount, decSweepsA[0].amount);
+
+  const summaryDec004 = resA.best.monthlyBankInterestSummary.find(
+    (s) => s.yearMonth === '2026-12' && s.bankCode === '004'
+  );
+  assert.ok(summaryDec004);
+  assert.equal(summaryDec004.totalInterest, decSweepsA[0].amount);
+  assert.equal(summaryDec004.sweptAmount, decSweepsA[0].amount);
+  assert.equal(summaryDec004.sweptDate, '2026-12-15');
+
+  // Case B: A銀行 (004) 12/05 有月領息，且 12/18 有優利匯款至 823 (從 004 活存撥出)
+  // 應在 12/18 將「優利本金 + 當月已累積利息」合併為 1 筆從 004 匯至 812，再由 812 轉出優利本金至 823，剩餘利息於 12/25 由 812 匯至 808
+  const depositsB = [
+    {
+      id: 'd_b1',
+      bankCode: '004',
+      name: '台銀月領息B',
+      principal: 1000000,
+      annualRate: 1.5,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.MONTHLY_INTEREST,
+      startDate: '2026-06-05', // 12/05 領息
+    },
+  ];
+  const promoPlansB = [
+    {
+      id: 'p_b',
+      name: '連線優利 3.0%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-18',
+      deadline: '2026-12-20',
+      rate: 3.0,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 200000,
+    },
+  ];
+
+  const resB = solveJointCashflowAndPromo(depositsB, [], promoPlansB, {
+    planStartDate: '2026-12-01',
+    cashBuckets: [{ id: 'c_b1', bankCode: '004', amount: 150000 }],
+    brokerage: { enabled: true, bankCode: '808', dcaDay: 25 },
+    transit: { enabled: true, bankCode: '812', freeTransfersPerMonth: 10 },
+    reinvestRate: 1.6,
+    preferZeroFee: true,
+  });
+
+  assert.equal(resB.best.feasible, true);
+  assert.equal(resB.best.totalTransferFees, 0);
+
+  const summaryDecB = resB.best.monthlyBankInterestSummary.find(
+    (s) => s.yearMonth === '2026-12' && s.bankCode === '004'
+  );
+  assert.ok(summaryDecB);
+  const expectedInterestB = summaryDecB.totalInterest;
+  assert.ok(expectedInterestB > 0);
+
+  // 812 -> 823 轉出優利本金（含 12/01~12/18 活存基準息）
+  const forward812To823 = resB.best.transfers.filter(
+    (t) => t.fromBankCode === '812' && t.toBankCode === '823' && t.date === '2026-12-18'
+  );
+  assert.equal(forward812To823.length, 1);
+  const promoPrincipalB = forward812To823[0].amount;
+  assert.ok(promoPrincipalB >= 150000);
+
+  // 004 在 12 月只能有 1 筆對外匯款：004 -> 812，金額 = 優利本金 + expectedInterestB
+  const outFrom004Dec = resB.best.transfers.filter(
+    (t) => t.fromBankCode === '004' && t.date.startsWith('2026-12')
+  );
+  assert.equal(outFrom004Dec.length, 1);
+  assert.equal(outFrom004Dec[0].date, '2026-12-18');
+  assert.equal(outFrom004Dec[0].toBankCode, '812');
+  assert.equal(outFrom004Dec[0].amount, promoPrincipalB + expectedInterestB);
+
+  // 812 -> 808 於 12/25 匯出累積利息
+  const decDcaB = resB.best.dcaTransfers.filter((t) => t.date === '2026-12-25');
+  assert.equal(decDcaB.length, 1);
+  assert.equal(decDcaB[0].fromBankCode, '812');
+  assert.equal(decDcaB[0].toBankCode, '808');
+  assert.equal(decDcaB[0].amount, expectedInterestB);
+});
+

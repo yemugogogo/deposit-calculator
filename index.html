@@ -610,6 +610,26 @@
           </div>
         </div>
 
+        <!-- Transit Bank Settings -->
+        <div class="preview-box" style="margin: 0 0 14px; padding: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+            <label style="display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.88rem; cursor: pointer;">
+              <input id="inp-transit-enabled" type="checkbox" />
+              <span>🏦 啟用轉運銀行中轉（各行每月只轉 1 次本金＋累計利息至轉運銀行，再分撥至優利／證券戶）</span>
+            </label>
+          </div>
+          <div class="grid-2" style="gap: 10px;">
+            <div>
+              <label for="inp-transit-bank" class="form-label">轉運銀行（建議選跨轉免費次數多的數位帳戶）</label>
+              <select id="inp-transit-bank" class="form-control" style="padding: 6px 8px; font-size: 0.85rem;"></select>
+            </div>
+            <div>
+              <label for="inp-transit-free" class="form-label">轉運銀行每月免費跨轉次數</label>
+              <input id="inp-transit-free" type="number" class="form-control tabular-nums" min="1" max="99" value="10" style="padding: 6px 8px; font-size: 0.85rem;" />
+            </div>
+          </div>
+        </div>
+
         <div class="grid-2" style="gap: 16px;">
           <!-- Cash Needs Builder -->
           <div class="preview-box" style="margin: 0; padding: 12px;">
@@ -636,6 +656,24 @@
         <div id="joint-verdict-banner" class="alert-banner" style="margin-bottom: 12px;"></div>
         <div id="joint-transfers-summary" class="alert-banner hidden" style="margin-bottom: 14px;"></div>
         <div id="joint-summary-cards" class="grid-3" style="margin-bottom: 16px;"></div>
+
+        <div id="joint-bank-interest-wrap" class="hidden" style="margin-bottom: 18px;">
+          <h3 style="margin: 0 0 8px; font-size: 0.95rem;">📊 各銀行每月累計總利息與集中轉出明細</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>月份</th>
+                  <th>銀行</th>
+                  <th class="text-right">當月累計總利息</th>
+                  <th class="text-right">已轉出利息</th>
+                  <th>轉出日 / 轉出方式</th>
+                </tr>
+              </thead>
+              <tbody id="joint-bank-interest-tbody"></tbody>
+            </table>
+          </div>
+        </div>
 
         <h3 style="margin: 0 0 10px; font-size: 0.95rem;">📅 建議行動與資金水位時間軸</h3>
         <div class="table-wrap">
