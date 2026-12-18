@@ -928,8 +928,7 @@ export function simulateJointSchedule(
       for (const p of openPromos) {
         const curPoolSum = getTotalCash();
         if (curPoolSum <= 0) break;
-        const promoEnd = addMonthsUTC(evDate, p.termMonths);
-        const promoEndStr = formatDateUTC(promoEnd);
+        const promoEndStr = getAddMonthsStr(ev.date, p.termMonths);
         const safeCash = calcSafeInvestable(ev.date, promoEndStr, curPoolSum, i);
 
         // 依「是否限新資金」與「優先 0 手續費」篩選可用銀行池
