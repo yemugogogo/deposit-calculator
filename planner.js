@@ -248,10 +248,17 @@ export function simulateJointSchedule(
   const rateRule = options.rateRule || 'board_80';
   const boardRates = options.boardRates || DEFAULT_BOARD_RATES;
 
-  const sortedNeeds = [...cashNeeds]
-    .filter((n) => Number(n.amount) > 0 && n.date)
-    .map((n) => ({ ...n, amount: Math.round(Number(n.amount)) }))
-    .sort((a, b) => a.date.localeCompare(b.date));
+  const pre = options._precomputed;
+  const summaries = pre && pre.summaries ? pre.summaries : deposits.map(calculateDepositSummary);
+  const earlyCache = pre && pre.earlyCache ? pre.earlyCache : null;
+
+  const sortedNeeds =
+    pre && pre.sortedNeeds
+      ? pre.sortedNeeds
+      : [...cashNeeds]
+          .filter((n) => Number(n.amount) > 0 && n.date)
+          .map((n) => ({ ...n, amount: Math.round(Number(n.amount)) }))
+          .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 
   const sortedPromos = [...promoPlans]
     .filter((p) => Number(p.rate) > 0 && p.deadline)
@@ -266,27 +273,27 @@ export function simulateJointSchedule(
       startDate: p.startDate || planStartStr,
       investedSoFar: 0,
     }))
-    .sort((a, b) => a.deadline.localeCompare(b.deadline));
-
-  const pre = options._precomputed;
-  const summaries = pre && pre.summaries ? pre.summaries : deposits.map(calculateDepositSummary);
-  const earlyCache = pre && pre.earlyCache ? pre.earlyCache : null;
+    .sort((a, b) => (a.deadline < b.deadline ? -1 : a.deadline > b.deadline ? 1 : 0));
 
   // 計算比較終點 horizonDate
   let horizonDate = planStart;
-  for (const s of summaries) {
-    const m = parseDateUTC(s.maturityDate);
-    if (m > horizonDate) horizonDate = m;
+  if (pre && pre.horizonDate && promoPlans.length > 0) {
+    horizonDate = pre.horizonDate;
+  } else {
+    for (const s of summaries) {
+      const m = parseDateUTC(s.maturityDate);
+      if (m > horizonDate) horizonDate = m;
+    }
+    for (const n of sortedNeeds) {
+      const d = parseDateUTC(n.date);
+      if (d > horizonDate) horizonDate = d;
+    }
+    for (const p of sortedPromos) {
+      const pe = addMonthsUTC(parseDateUTC(p.deadline), p.termMonths);
+      if (pe > horizonDate) horizonDate = pe;
+    }
   }
-  for (const n of sortedNeeds) {
-    const d = parseDateUTC(n.date);
-    if (d > horizonDate) horizonDate = d;
-  }
-  for (const p of sortedPromos) {
-    const pe = addMonthsUTC(parseDateUTC(p.deadline), p.termMonths);
-    if (pe > horizonDate) horizonDate = pe;
-  }
-  const horizonDateStr = formatDateUTC(horizonDate);
+  const horizonDateStr = pre && pre.horizonDateStr && promoPlans.length > 0 ? pre.horizonDateStr : formatDateUTC(horizonDate);
 
   // 建立固定事件列表
   // Priority: 0 = initial_cash, 1 = inflow, 2 = cash_need, 3 = promo_window
@@ -1350,11 +1357,35 @@ export function solveJointCashflowAndPromo(
     ),
   ];
 
+  const preSummaries = deposits.map(calculateDepositSummary);
+  const preSortedNeeds = [...cashNeeds]
+    .filter((n) => Number(n.amount) > 0 && n.date)
+    .map((n) => ({ ...n, amount: Math.round(Number(n.amount)) }))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  let preHorizon = parseDateUTC(planStartStr);
+  for (const s of preSummaries) {
+    const m = parseDateUTC(s.maturityDate);
+    if (m > preHorizon) preHorizon = m;
+  }
+  for (const n of preSortedNeeds) {
+    const d = parseDateUTC(n.date);
+    if (d > preHorizon) preHorizon = d;
+  }
+  for (const p of promoPlans) {
+    if (Number(p.rate) > 0 && p.deadline) {
+      const pe = addMonthsUTC(parseDateUTC(p.deadline), Math.max(1, Math.floor(Number(p.termMonths) || 1)));
+      if (pe > preHorizon) preHorizon = pe;
+    }
+  }
+
   const simOptions = {
     ...options,
     _lite: true,
     _precomputed: {
-      summaries: deposits.map(calculateDepositSummary),
+      summaries: preSummaries,
+      sortedNeeds: preSortedNeeds,
+      horizonDate: preHorizon,
+      horizonDateStr: formatDateUTC(preHorizon),
       earlyCache: new Map(),
     },
   };
@@ -1436,6 +1467,13 @@ export function solveJointCashflowAndPromo(
   // 階段 2：針對已找到的解約組合，嘗試微調解約日或移除多餘解約（Coordinate Descent）
   let refined = !(best.feasible && !hasPromos && Object.keys(best.breakMap).length === 0);
   let guard = 0;
+  const lowestRateUnbrokenIds = new Set(
+    depCandidates
+      .slice()
+      .sort((a, b) => a.deposit.annualRate - b.deposit.annualRate)
+      .slice(0, 3)
+      .map((x) => x.deposit.id)
+  );
   while (refined && guard < 2) {
     refined = false;
     guard++;
@@ -1443,7 +1481,11 @@ export function solveJointCashflowAndPromo(
     for (const item of depCandidates) {
       const id = item.deposit.id;
       const origDate = map[id];
-      if (!origDate && best.feasible && (!hasPromos || item.deposit.annualRate >= maxPromoRate)) {
+      if (
+        !origDate &&
+        best.feasible &&
+        (!hasPromos || item.deposit.annualRate >= maxPromoRate || !lowestRateUnbrokenIds.has(id))
+      ) {
         continue;
       }
       const trialDates = [null, ...item.dates];

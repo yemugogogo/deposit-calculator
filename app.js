@@ -1058,8 +1058,9 @@ function renderJointTab(force = false) {
   if (trFields) trFields.style.opacity = jointTransit.enabled ? '1' : '0.55';
 
   const totalLiquidCash = jointCashBuckets.reduce((s, b) => s + Math.max(0, Number(b.amount) || 0), 0);
+  renderJointDesignatedPairs(window._lastJointBest || null);
 
-  const result = solveJointCashflowAndPromo(deposits, jointNeeds, jointPromos, {
+  const jointOptions = {
     planStartDate,
     cashBuckets: jointCashBuckets,
     brokerage: jointBrokerage,
@@ -1068,8 +1069,102 @@ function renderJointTab(force = false) {
     reinvestRate: jointReinvestRate,
     rateRule: jointRateRule,
     preferZeroFee: jointPreferZeroFee,
-  });
+  };
 
+  if (deposits.length === 0 && totalLiquidCash <= 0) {
+    applyJointResult(
+      {
+        best: {
+          feasible: true,
+          breakMap: {},
+          promoEntries: [],
+          transfers: [],
+          dcaTransfers: [],
+          monthlyBankInterestSummary: [],
+          finalBankBalances: [],
+          timeline: [],
+        },
+        netGainVsBaseline: 0,
+      },
+      0
+    );
+    return;
+  }
+
+  const banner = document.getElementById('joint-verdict-banner');
+  if (banner) {
+    banner.className = 'alert-banner';
+    banner.textContent = '⏳ 正在背景計算最佳資金與優利排程...';
+  }
+
+  const reqId = (window._jointReqSeq = (window._jointReqSeq || 0) + 1);
+  runJointPlannerAsync(deposits, jointNeeds, jointPromos, jointOptions)
+    .then((result) => {
+      if (reqId !== window._jointReqSeq) return;
+      applyJointResult(result, totalLiquidCash);
+    })
+    .catch(() => {
+      if (reqId !== window._jointReqSeq) return;
+      const result = solveJointCashflowAndPromo(deposits, jointNeeds, jointPromos, jointOptions);
+      applyJointResult(result, totalLiquidCash);
+    });
+}
+
+let _plannerWorker = null;
+let _plannerWorkerDisabled = false;
+const _workerPending = new Map();
+
+function getPlannerWorker() {
+  if (_plannerWorkerDisabled || typeof Worker === 'undefined') return null;
+  if (_plannerWorker) return _plannerWorker;
+  try {
+    _plannerWorker = new Worker('./planner-worker.js', { type: 'module' });
+    _plannerWorker.addEventListener('message', (e) => {
+      const { id, ok, result, error } = e.data || {};
+      const entry = _workerPending.get(id);
+      if (!entry) return;
+      _workerPending.delete(id);
+      if (ok) entry.resolve(result);
+      else entry.reject(new Error(error || 'Worker error'));
+    });
+    _plannerWorker.addEventListener('error', () => {
+      _plannerWorkerDisabled = true;
+      _plannerWorker = null;
+      for (const [, entry] of _workerPending.entries()) {
+        entry.reject(new Error('Worker failed'));
+      }
+      _workerPending.clear();
+    });
+    return _plannerWorker;
+  } catch {
+    _plannerWorkerDisabled = true;
+    return null;
+  }
+}
+
+function runJointPlannerAsync(deps, needs, promos, options) {
+  const worker = getPlannerWorker();
+  if (worker) {
+    const id = (window._workerMsgId = (window._workerMsgId || 0) + 1);
+    return new Promise((resolve, reject) => {
+      _workerPending.set(id, { resolve, reject });
+      worker.postMessage({
+        id,
+        deposits: deps,
+        cashNeeds: needs,
+        promoPlans: promos,
+        options,
+      });
+    });
+  }
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      resolve(solveJointCashflowAndPromo(deps, needs, promos, options));
+    }, 0);
+  });
+}
+
+function applyJointResult(result, totalLiquidCash) {
   const banner = document.getElementById('joint-verdict-banner');
   const transferBanner = document.getElementById('joint-transfers-summary');
   const cardsEl = document.getElementById('joint-summary-cards');
@@ -1078,6 +1173,7 @@ function renderJointTab(force = false) {
   const tbody = document.getElementById('joint-timeline-tbody');
 
   const best = result.best;
+  window._lastJointBest = best;
   renderJointDesignatedPairs(best);
   const breakEntries = Object.entries(best.breakMap);
 
