@@ -874,14 +874,13 @@ test('跨行調度、時間軸與銀行餘額一致性：跨日轉運分撥必�
   assert.ok(needRow);
   assert.match(needRow.detail, /由 .* 扣 /);
 
-  // 4) 郵局 12/24 利息未約定需 12/29 才到帳轉運銀行 (812)，故 12/25 dca_transfer 不得提前扣款該筆利息
+  // 4) 郵局 12/24 純利息匯集免綁約定，當日 (12/24) 即到帳轉運銀行 (812)
   const decDca = res.best.dcaTransfers.find((d) => d.date === '2026-12-25');
   const sweep700 = res.best.transfers.find((t) => t.fromBankCode === '700' && t.date === '2026-12-24');
   assert.ok(sweep700);
-  assert.equal(sweep700.arrivalDate, '2026-12-29');
-  if (decDca) {
-    assert.ok(decDca.amount < sweep700.amount + 5000);
-  }
+  assert.equal(sweep700.noDesignatedNeeded, true);
+  assert.equal(sweep700.arrivalDate, '2026-12-24');
+  assert.ok(decDca);
 });
 
 test('單一銀行匯款金額上限檢查：定存尚未解約且活存僅 50,000 時，絕不會顯示匯出超過活存餘額', () => {
@@ -1028,6 +1027,80 @@ test('轉運銀行月限額檢核：未超過轉帳限制經轉運銀行分撥�
   assert.ok(p812);
   assert.equal(p812.usedCount, 2);
 });
+
+test('純利息轉入免綁定約定帳戶：單月份來源行→轉運行或轉運行→目標/證券行若皆為利息轉入，免綁約定當日到帳；含本金調度則仍須約定', () => {
+  const deposits = [
+    {
+      id: 'd_int',
+      bankCode: '004',
+      name: '台銀月息',
+      principal: 1000000,
+      annualRate: 1.5,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.MONTHLY_INTEREST,
+      startDate: '2026-06-05', // 12/05 領息
+    },
+  ];
+  const promos = [
+    {
+      id: 'p_prin',
+      name: '連線優利 3.0%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-18',
+      deadline: '2026-12-31',
+      rate: 3.0,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 200000,
+    },
+  ];
+
+  // 700 活存有 150,000 走 700->812->823 (含本金，未約定須等 2 營業日)
+  // 004 僅在 12/05 有月領息走 004->812，且 812->808 於 12/25 轉出利息 (皆純利息，免綁約定當日到帳)
+  const res = solveJointCashflowAndPromo(deposits, [], promos, {
+    planStartDate: '2026-12-01',
+    cashBuckets: [{ id: 'c_700', bankCode: '700', amount: 150000 }],
+    brokerage: { enabled: true, bankCode: '808', dcaDay: 25 },
+    transit: { enabled: true, bankCode: '812', freeTransfersPerMonth: 10 },
+    designatedPairs: {},
+    reinvestRate: 1.6,
+    preferZeroFee: true,
+  });
+
+  // 004->812 純利息轉入免約定
+  const sweep004 = res.best.transfers.find((t) => t.fromBankCode === '004' && t.toBankCode === '812');
+  assert.ok(sweep004);
+  assert.equal(sweep004.noDesignatedNeeded, true);
+  assert.equal(sweep004.waitBusinessDays, 0);
+  assert.equal(sweep004.arrivalDate, sweep004.date);
+
+  // 812->808 純利息定期定額免約定
+  const dca812 = res.best.dcaTransfers.find((d) => d.fromBankCode === '812' && d.toBankCode === '808');
+  assert.ok(dca812);
+  assert.equal(dca812.noDesignatedNeeded, true);
+  assert.equal(dca812.waitBusinessDays, 0);
+
+  // 700->812 含本金調度，未約定仍須等 2 營業日
+  const hop1_700 = res.best.transfers.find((t) => t.fromBankCode === '700' && t.toBankCode === '812');
+  assert.ok(hop1_700);
+  assert.equal(Boolean(hop1_700.noDesignatedNeeded), false);
+  assert.equal(hop1_700.waitBusinessDays, 2);
+
+  // getRequiredTransferPairs 應將 004|812 與 812|808 標記為 interestOnlyPath: true，而 700|812 與 812|823 為 false
+  const pairs = getRequiredTransferPairs(deposits, promos, {
+    cashBuckets: [{ id: 'c_700', bankCode: '700', amount: 150000 }],
+    brokerage: { enabled: true, bankCode: '808', dcaDay: 25 },
+    transit: { enabled: true, bankCode: '812', freeTransfersPerMonth: 10 },
+    actualTransfers: res.best.transfers,
+    actualDcaTransfers: res.best.dcaTransfers,
+  });
+  assert.equal(pairs.find((p) => p.key === '004|812')?.interestOnlyPath, true);
+  assert.equal(pairs.find((p) => p.key === '812|808')?.interestOnlyPath, true);
+  assert.equal(pairs.find((p) => p.key === '700|812')?.interestOnlyPath, false);
+  assert.equal(pairs.find((p) => p.key === '812|823')?.interestOnlyPath, false);
+});
+
 
 
 

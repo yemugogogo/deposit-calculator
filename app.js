@@ -940,11 +940,14 @@ function renderJointDesignatedPairs(best = null) {
     return;
   }
   const usedPairs = pairs.filter((p) => p.usedCount > 0);
-  const unboundUsed = usedPairs.filter((p) => !jointDesignatedPairs[p.key]);
+  const interestOnlyCount = usedPairs.filter((p) => p.interestOnlyPath).length;
+  const unboundUsed = usedPairs.filter((p) => !p.interestOnlyPath && !jointDesignatedPairs[p.key]);
   const summaryHtml = `<div style="width: 100%; font-size: 0.76rem; margin-bottom: 4px;" class="text-muted">
-    共 <strong>${pairs.length}</strong> 條跨行路徑（本次排程實際會用到 <strong>${usedPairs.length}</strong> 條；其中 <strong class="${
+    共 <strong>${pairs.length}</strong> 條跨行路徑（本次排程實際會用到 <strong>${usedPairs.length}</strong> 條${
+    interestOnlyCount > 0 ? `，其中 <strong class="text-success">${interestOnlyCount}</strong> 條僅利息轉入免綁約定` : ''
+  }；需綁定但尚未約定 <strong class="${
     unboundUsed.length > 0 ? 'text-error' : 'text-success'
-  }">${unboundUsed.length}</strong> 條尚未約定，需等 2 營業日）
+  }">${unboundUsed.length}</strong> 條）
   </div>`;
 
   wrap.innerHTML =
@@ -952,11 +955,16 @@ function renderJointDesignatedPairs(best = null) {
     pairs
       .map((p) => {
         const checked = Boolean(jointDesignatedPairs[p.key]);
+        const isInterestOnly = Boolean(p.interestOnlyPath);
         return `
         <label style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid ${
-          checked ? 'var(--primary)' : p.usedCount > 0 ? 'var(--warning, #d97706)' : 'var(--border)'
+          checked || isInterestOnly
+            ? 'var(--primary)'
+            : p.usedCount > 0
+            ? 'var(--warning, #d97706)'
+            : 'var(--border)'
         }; border-radius: 8px; background: ${
-          checked ? 'rgba(37, 99, 235, 0.06)' : 'var(--bg-card)'
+          checked || isInterestOnly ? 'rgba(37, 99, 235, 0.06)' : 'var(--bg-card)'
         }; cursor: pointer; font-size: 0.8rem;" title="${escapeHTML(p.reason)}">
           <input type="checkbox" data-designated-key="${escapeHTML(p.key)}" ${checked ? 'checked' : ''} />
           <span><strong>${escapeHTML(formatBankLabel(p.fromBankCode))}</strong> → <strong>${escapeHTML(
@@ -967,8 +975,8 @@ function renderJointDesignatedPairs(best = null) {
               ? `<span class="badge badge-primary" style="font-size: 0.68rem;">本次用到 ${p.usedCount} 次</span>`
               : ''
           }
-          <span class="badge ${checked ? 'badge-success' : 'badge-warning'}" style="font-size: 0.7rem;">
-            ${checked ? '已約定・當日' : '未約定・2營業日'}
+          <span class="badge ${isInterestOnly || checked ? 'badge-success' : 'badge-warning'}" style="font-size: 0.7rem;">
+            ${isInterestOnly ? '免綁約定・僅利息' : checked ? '已約定・當日' : '未約定・2營業日'}
           </span>
         </label>
       `;
@@ -1219,7 +1227,7 @@ function applyJointResult(result, totalLiquidCash) {
     transferBanner.innerHTML = `<div><strong>🔀 跨行調度／轉運匯款動作（共 ${transfers.length} 筆）：</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${transfers
       .map(
         (t) =>
-          `<li><span class="tabular-nums">${t.date}</span>：從 <strong>${escapeHTML(formatBankLabel(t.fromBankCode))}</strong> 匯入 <strong class="tabular-nums">${fmtTWD(t.amount)}</strong> 至 <strong>${escapeHTML(formatBankLabel(t.toBankCode))}</strong>（${t.note ? `${escapeHTML(t.note)}｜` : ''}${escapeHTML(t.promoName)}・${t.isFree ? '免手續費' : '⚠️ 超次手續費 NT$ 15'}・${t.isDesignated ? '✅ 已約定當日到帳' : `⏳ 未約定等 2 營業日，預計 <span class="tabular-nums">${t.arrivalDate}</span> 到帳`}${t.fromBankBalanceBefore !== undefined ? `｜該行匯出前餘額 <span class="tabular-nums">${fmtTWD(t.fromBankBalanceBefore)}</span> → 匯出後 <span class="tabular-nums">${fmtTWD(t.fromBankBalanceAfter)}</span>` : ''}）</li>`
+          `<li><span class="tabular-nums">${t.date}</span>：從 <strong>${escapeHTML(formatBankLabel(t.fromBankCode))}</strong> 匯入 <strong class="tabular-nums">${fmtTWD(t.amount)}</strong> 至 <strong>${escapeHTML(formatBankLabel(t.toBankCode))}</strong>（${t.note ? `${escapeHTML(t.note)}｜` : ''}${escapeHTML(t.promoName)}・${t.isFree ? '免手續費' : '⚠️ 超次手續費 NT$ 15'}・${t.noDesignatedNeeded ? '💚 免綁約定・僅利息轉入當日到帳' : t.isDesignated ? '✅ 已約定當日到帳' : `⏳ 未約定等 2 營業日，預計 <span class="tabular-nums">${t.arrivalDate}</span> 到帳`}${t.fromBankBalanceBefore !== undefined ? `｜該行匯出前餘額 <span class="tabular-nums">${fmtTWD(t.fromBankBalanceBefore)}</span> → 匯出後 <span class="tabular-nums">${fmtTWD(t.fromBankBalanceAfter)}</span>` : ''}）</li>`
       )
       .join('')}</ul></div>`;
   } else {
