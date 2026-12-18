@@ -84,6 +84,27 @@ export function addBusinessDaysTW(dateStr, businessDays) {
   return res;
 }
 
+const tsCache = new Map();
+function getTs(dateStr) {
+  let v = tsCache.get(dateStr);
+  if (v === undefined) {
+    v = parseDateUTC(dateStr).getTime();
+    tsCache.set(dateStr, v);
+  }
+  return v;
+}
+
+const addMonthsCache = new Map();
+function getAddMonthsStr(dateStr, months) {
+  const k = `${dateStr}|${months}`;
+  let v = addMonthsCache.get(k);
+  if (v === undefined) {
+    v = formatDateUTC(addMonthsUTC(parseDateUTC(dateStr), months));
+    addMonthsCache.set(k, v);
+  }
+  return v;
+}
+
 /**
  * 根據目前的定存、活存、優利方案、轉運銀行與證券戶設定，
  * 自動列出所有可能用到的「單向跨行轉帳路徑 (轉出銀行 -> 轉入銀行)」供使用者勾選是否已綁定約定轉帳
@@ -419,7 +440,7 @@ export function simulateJointSchedule(
     }
   }
 
-  events.sort((a, b) => a.date.localeCompare(b.date) || a.priority - b.priority);
+  events.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.priority - b.priority));
 
   // 計算「若在 curDate 把錢鎖進 promoEndDate，到 promoEndDate 前是否會導致未來用錢缺口」
   const calcSafeInvestable = (curDateStr, promoEndStr, currentCashPool, currentIdx) => {
@@ -523,7 +544,7 @@ export function simulateJointSchedule(
     ? Math.max(1, Math.floor(Number(transit.freeTransfersPerMonth) || 10))
     : 1;
 
-  let lastCashDate = planStart;
+  let lastCashTs = planStart.getTime();
   let idleReinvestInterest = 0;
   let totalPromoInterest = 0;
   let totalBrokerageInvested = 0;
@@ -586,7 +607,7 @@ export function simulateJointSchedule(
   };
 
   const recordMonthlyInterest = (bankCode, dateStr, intAmt) => {
-    if (!intAmt || intAmt <= 0) return;
+    if (isLite || !intAmt || intAmt <= 0) return;
     const ym = dateStr.slice(0, 7);
     const key = `${ym}|${bankCode}`;
     const existing = monthlyBankInterestMap.get(key) || {
@@ -602,7 +623,7 @@ export function simulateJointSchedule(
   };
 
   const markInterestSwept = (bankCode, dateStr, amt, mode) => {
-    if (!amt || amt <= 0) return;
+    if (isLite || !amt || amt <= 0) return;
     const ym = dateStr.slice(0, 7);
     const key = `${ym}|${bankCode}`;
     const existing = monthlyBankInterestMap.get(key);
@@ -659,17 +680,17 @@ export function simulateJointSchedule(
 
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
-    const evDate = parseDateUTC(ev.date);
+    const evTs = getTs(ev.date);
     const curTotalBefore = getTotalCash();
 
-    // 計算閒置現金池在 [lastCashDate, evDate] 期間的基準利息
-    if (evDate > lastCashDate && curTotalBefore > 0 && deficit === 0) {
-      const days = diffDaysUTC(lastCashDate, evDate);
+    // 計算閒置現金池在 [lastCashTs, evTs] 期間的基準利息
+    if (evTs > lastCashTs && curTotalBefore > 0 && deficit === 0) {
+      const days = Math.round((evTs - lastCashTs) / 86400000);
       const idleInt = Math.round(curTotalBefore * (reinvestRate / 100) * (days / 365));
       applyIdleInterest(idleInt);
       idleReinvestInterest += idleInt;
     }
-    lastCashDate = evDate;
+    lastCashTs = evTs;
 
     if (ev.type === 'initial_cash') {
       addBankCash(ev.bankCode, ev.amount);
@@ -1267,21 +1288,26 @@ export function simulateJointSchedule(
 
   // 結算至 horizonDate 的剩餘閒置利息
   const finalBeforeHorizon = getTotalCash();
-  if (horizonDate > lastCashDate && finalBeforeHorizon > 0 && deficit === 0) {
-    const days = diffDaysUTC(lastCashDate, horizonDate);
+  const horizonTs = horizonDate.getTime();
+  if (horizonTs > lastCashTs && finalBeforeHorizon > 0 && deficit === 0) {
+    const days = Math.round((horizonTs - lastCashTs) / 86400000);
     const idleInt = Math.round(finalBeforeHorizon * (reinvestRate / 100) * (days / 365));
     applyIdleInterest(idleInt);
     idleReinvestInterest += idleInt;
   }
 
   const finalBankCash = getTotalCash() - deficit;
-  const finalBankBalances = Array.from(bankPools.entries())
-    .filter(([, amount]) => amount > 0)
-    .map(([bankCode, amount]) => ({ bankCode, amount }))
-    .sort((a, b) => b.amount - a.amount);
-  const monthlyBankInterestSummary = Array.from(monthlyBankInterestMap.values()).sort(
-    (a, b) => a.yearMonth.localeCompare(b.yearMonth) || a.bankCode.localeCompare(b.bankCode)
-  );
+  const finalBankBalances = isLite
+    ? []
+    : Array.from(bankPools.entries())
+        .filter(([, amount]) => amount > 0)
+        .map(([bankCode, amount]) => ({ bankCode, amount }))
+        .sort((a, b) => b.amount - a.amount);
+  const monthlyBankInterestSummary = isLite
+    ? []
+    : Array.from(monthlyBankInterestMap.values()).sort(
+        (a, b) => (a.yearMonth < b.yearMonth ? -1 : a.yearMonth > b.yearMonth ? 1 : a.bankCode < b.bankCode ? -1 : 1)
+      );
 
   return {
     feasible,
@@ -1364,19 +1390,32 @@ export function solveJointCashflowAndPromo(
     return Object.keys(a.breakMap).length < Object.keys(b.breakMap).length;
   };
 
+  const maxPromoRate = promoPlans.reduce(
+    (mx, p) => (Number(p.rate) > mx ? Number(p.rate) : mx),
+    0
+  );
+  const maxPromoDeadline = promoPlans.reduce(
+    (mx, p) => (p.deadline && p.deadline > mx ? p.deadline : mx),
+    ''
+  );
+  const hasPromos = promoPlans.some((p) => Number(p.rate) > 0 && p.deadline);
+
   // 階段 1：貪婪修復所有不滿足的用錢需求（挑損失最小／帶來最多期末財富的單筆解約，逐筆加入直到 feasible）
   let currentMap = {};
   let currentSim = baselineNaturalWithPromo;
   const maxSteps = deposits.length;
 
   for (let step = 0; step < maxSteps; step++) {
+    if (currentSim.feasible && !hasPromos) break;
     let improved = false;
     let stepBest = currentSim;
     let stepBestMap = currentMap;
 
     for (const item of depCandidates) {
       if (currentMap[item.deposit.id]) continue;
+      if (currentSim.feasible && item.deposit.annualRate >= maxPromoRate) continue;
       for (const dt of item.dates) {
+        if (currentSim.feasible && maxPromoDeadline && dt > maxPromoDeadline) continue;
         const nextMap = { ...currentMap, [item.deposit.id]: dt };
         const sim = simulateJointSchedule(deposits, cashNeeds, promoPlans, nextMap, simOptions);
         if (isBetter(sim, stepBest)) {
@@ -1396,15 +1435,18 @@ export function solveJointCashflowAndPromo(
   }
 
   // 階段 2：針對已找到的解約組合，嘗試微調解約日或移除多餘解約（Coordinate Descent）
-  let refined = true;
+  let refined = !(best.feasible && !hasPromos && Object.keys(best.breakMap).length === 0);
   let guard = 0;
-  while (refined && guard < 3) {
+  while (refined && guard < 2) {
     refined = false;
     guard++;
     const map = { ...best.breakMap };
     for (const item of depCandidates) {
       const id = item.deposit.id;
       const origDate = map[id];
+      if (!origDate && best.feasible && (!hasPromos || item.deposit.annualRate >= maxPromoRate)) {
+        continue;
+      }
       const trialDates = [null, ...item.dates];
       for (const dt of trialDates) {
         if ((dt || undefined) === origDate) continue;

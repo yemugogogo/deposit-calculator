@@ -1025,9 +1025,21 @@ function renderJointTab(force = false) {
   }
   lastJointRenderKey = renderKey;
 
-  renderJointCashBuckets();
-  renderJointNeeds();
-  renderJointPromos();
+  const bucketsKey = JSON.stringify(jointCashBuckets);
+  const needsKey = JSON.stringify(jointNeeds);
+  const promosKey = JSON.stringify(jointPromos);
+  if (force || bucketsKey !== window._lastBucketsKey) {
+    window._lastBucketsKey = bucketsKey;
+    renderJointCashBuckets();
+  }
+  if (force || needsKey !== window._lastNeedsKey) {
+    window._lastNeedsKey = needsKey;
+    renderJointNeeds();
+  }
+  if (force || promosKey !== window._lastPromosKey) {
+    window._lastPromosKey = promosKey;
+    renderJointPromos();
+  }
 
   const dcaBadge = document.getElementById('badge-dca-status');
   const dcaFields = document.getElementById('dca-fields-wrap');
