@@ -213,6 +213,13 @@ export function simulateJointSchedule(
     const checkStart = p.startDate > planStartStr ? p.startDate : planStartStr;
     events.push({ date: checkStart, priority: 3, type: 'promo_check', promo: p });
     events.push({ date: p.deadline, priority: 3, type: 'promo_check', promo: p });
+    // 若優利方案跨月開放，加入每月 1 日檢查點以便使用次月新的免手續費額度
+    let mCursor = addMonthsUTC(parseDateUTC(checkStart.slice(0, 7) + '-01'), 1);
+    const dEnd = parseDateUTC(p.deadline);
+    while (mCursor <= dEnd) {
+      events.push({ date: formatDateUTC(mCursor), priority: 3, type: 'promo_check', promo: p });
+      mCursor = addMonthsUTC(mCursor, 1);
+    }
   }
 
   // 初始可用活存明細（支援多筆分銀行 cashBuckets，或向下相容單一 initialCash）
@@ -327,6 +334,7 @@ export function simulateJointSchedule(
     return amountNeeded - rem;
   };
 
+  const preferZeroFee = options.preferZeroFee !== false;
   let lastCashDate = planStart;
   let idleReinvestInterest = 0;
   let totalPromoInterest = 0;
@@ -455,8 +463,8 @@ export function simulateJointSchedule(
         const quotaKey = `${bCode}|${ev.date.slice(0, 7)}`;
         const usedThisMonth = freeTransferUsed.get(quotaKey) || 0;
 
-        // 若本月該行免費次數已用完且金額 <= 15 元，自動順延至下月免費時再轉，避免倒貼手續費
-        if (!isIntra && usedThisMonth >= 1 && want <= 15) {
+        // 優先 0 手續費模式：若本月該行免費次數已用完且需跨行，自動順延至下月免費額度重置再轉
+        if (!isIntra && usedThisMonth >= 1 && (preferZeroFee || want <= 15)) {
           continue;
         }
 
@@ -513,17 +521,25 @@ export function simulateJointSchedule(
       });
     }
 
-    // 在任何現金流入或 promo_check 後，檢查是否有開放中且划算的優利方案可投入
+    // 同日資金全部入帳／用款後再統一檢查優利方案，避免同一天同銀行被拆成多筆跨行轉帳
+    const isEndOfSameDayInflows =
+      i === events.length - 1 ||
+      events[i + 1].date > ev.date ||
+      events[i + 1].priority >= 3;
+
     const totalNow = getTotalCash();
     if (
       totalNow > 0 &&
       deficit === 0 &&
+      isEndOfSameDayInflows &&
       (ev.type === 'initial_cash' ||
         ev.type === 'early_break' ||
         ev.type === 'maturity' ||
         ev.type === 'monthly_interest' ||
         ev.type === 'promo_check' ||
-        ev.type === 'promo_maturity')
+        ev.type === 'promo_maturity' ||
+        ev.type === 'cash_need' ||
+        ev.type === 'dca_transfer')
     ) {
       const openPromos = sortedPromos
         .filter((p) => {
@@ -541,13 +557,18 @@ export function simulateJointSchedule(
         const promoEndStr = formatDateUTC(promoEnd);
         const safeCash = calcSafeInvestable(ev.date, promoEndStr, curPoolSum, i);
 
-        // 依「是否限新資金」篩選可用銀行池
+        // 依「是否限新資金」與「優先 0 手續費」篩選可用銀行池
         const targetBank = p.bankCode || '';
         const otherTargetBanks = getNewFundsTargetBanks(ev.date);
+        const curYm = ev.date.slice(0, 7);
         const eligibleKeys = Array.from(bankPools.keys())
           .filter((k) => {
             if ((bankPools.get(k) || 0) <= 0) return false;
             if (p.requireNewFunds && targetBank && k === targetBank) return false;
+            if (preferZeroFee && targetBank && k !== targetBank) {
+              const used = freeTransferUsed.get(`${k}|${curYm}`) || 0;
+              if (used >= 1) return false;
+            }
             return true;
           })
           .sort((a, b) => {
@@ -713,6 +734,7 @@ export function solveJointCashflowAndPromo(
   options = {}
 ) {
   const planStartStr = options.planStartDate || formatDateUTC(new Date());
+  const preferZeroFee = options.preferZeroFee !== false;
   const eventDates = [
     ...cashNeeds.map((n) => n.date).filter(Boolean),
     ...promoPlans.map((p) => p.deadline).filter(Boolean),
@@ -739,6 +761,9 @@ export function solveJointCashflowAndPromo(
   const isBetter = (a, b) => {
     if (a.feasible !== b.feasible) return a.feasible;
     if (!a.feasible && !b.feasible) return a.maxShortfall < b.maxShortfall;
+    if (preferZeroFee && a.totalTransferFees !== b.totalTransferFees) {
+      return a.totalTransferFees < b.totalTransferFees;
+    }
     if (a.finalCashWealth !== b.finalCashWealth) {
       return a.finalCashWealth > b.finalCashWealth;
     }

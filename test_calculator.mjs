@@ -550,3 +550,54 @@ test('證券戶定期定額：每月扣款日集中轉出當月利息，且同�
   assert.ok(resFee.best.dcaTransfers.length >= 1);
   assert.ok(resFee.best.totalTransferFees >= 0);
 });
+
+test('優先 0 手續費模式：同日同銀行活存合併匯出，跨月優利與證券定期定額自動順延至次月免手續費額度', () => {
+  const deposits = [
+    {
+      id: 'd_mat_dec',
+      bankCode: '004',
+      name: '台銀12月底到期',
+      principal: 100000,
+      annualRate: 1.4,
+      termMonths: 6,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-06-22', // 12/22 到期 ~100,702
+    },
+  ];
+  const promoPlans = [
+    {
+      id: 'p_cross_month',
+      name: '跨月優利 3.0%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-18',
+      deadline: '2027-01-10',
+      rate: 3.0,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 500000,
+    },
+  ];
+
+  // 同銀行 004 有兩筆活存 (15萬+10萬)，且 12/22 又有 004 定存到期；
+  // 開啟 preferZeroFee 時：12/18 兩筆活存應合併為 1 筆 25萬匯出 (0費)，12/22 到期的 10萬順延到 2027-01-01 再匯出 (0費)！
+  const res = solveJointCashflowAndPromo(deposits, [], promoPlans, {
+    planStartDate: '2026-12-18',
+    cashBuckets: [
+      { id: 'c1', bankCode: '004', amount: 150000 },
+      { id: 'c2', bankCode: '004', amount: 100000 },
+    ],
+    brokerage: { enabled: true, bankCode: '808', dcaDay: 25 },
+    reinvestRate: 1.6,
+    preferZeroFee: true,
+  });
+
+  assert.equal(res.best.feasible, true);
+  assert.equal(res.best.totalTransferFees, 0);
+  // 應在 12/18 合併匯出 250,000，並於 1/1 順延匯出 12/22 到期款
+  const decTransfers = res.best.transfers.filter((t) => t.date === '2026-12-18');
+  assert.equal(decTransfers.length, 1);
+  assert.equal(decTransfers[0].amount, 250000);
+  const janTransfers = res.best.transfers.filter((t) => t.date === '2027-01-01');
+  assert.equal(janTransfers.length, 1);
+});

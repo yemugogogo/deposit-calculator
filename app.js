@@ -92,17 +92,20 @@ let jointCashBuckets = DEFAULT_JOINT_CASH_BUCKETS.map((b) => ({ ...b }));
 let jointBrokerage = { ...DEFAULT_JOINT_BROKERAGE };
 let jointReinvestRate = 1.6;
 let jointRateRule = 'board_80';
+let jointPreferZeroFee = true;
 let jointNeeds = DEFAULT_JOINT_NEEDS.map((n) => ({ ...n }));
 let jointPromos = DEFAULT_JOINT_PROMOS.map((p) => ({ ...p }));
 
 function syncJointInputsFromState() {
   const reinvEl = document.getElementById('inp-joint-reinvest');
   const ruleEl = document.getElementById('inp-joint-rule');
+  const zeroFeeEl = document.getElementById('inp-joint-zero-fee');
   const dcaEnEl = document.getElementById('inp-dca-enabled');
   const dcaBankEl = document.getElementById('inp-dca-bank');
   const dcaDayEl = document.getElementById('inp-dca-day');
   if (reinvEl) reinvEl.value = String(jointReinvestRate);
   if (ruleEl) ruleEl.value = jointRateRule;
+  if (zeroFeeEl) zeroFeeEl.checked = Boolean(jointPreferZeroFee);
   if (dcaEnEl) dcaEnEl.checked = Boolean(jointBrokerage.enabled);
   if (dcaBankEl && jointBrokerage.bankCode) dcaBankEl.value = jointBrokerage.bankCode;
   if (dcaDayEl) dcaDayEl.value = String(jointBrokerage.dcaDay || 25);
@@ -117,6 +120,7 @@ function buildStatePayload() {
       brokerage: jointBrokerage,
       reinvestRate: jointReinvestRate,
       rateRule: jointRateRule,
+      preferZeroFee: jointPreferZeroFee,
       needs: jointNeeds,
       promos: jointPromos,
     },
@@ -146,6 +150,7 @@ function applyLoadedState(parsed) {
       }
       jointReinvestRate = Number.isFinite(Number(jc.reinvestRate)) ? Number(jc.reinvestRate) : 1.6;
       jointRateRule = jc.rateRule === 'original_80' ? 'original_80' : 'board_80';
+      jointPreferZeroFee = jc.preferZeroFee !== undefined ? Boolean(jc.preferZeroFee) : true;
       if (Array.isArray(jc.needs)) jointNeeds = jc.needs;
       if (Array.isArray(jc.promos)) {
         jointPromos = jc.promos.map((p) => ({
@@ -885,6 +890,7 @@ function renderJointTab() {
   const planStartDate = getTodayStr();
   jointReinvestRate = Number(document.getElementById('inp-joint-reinvest').value) || 0;
   jointRateRule = document.getElementById('inp-joint-rule').value;
+  jointPreferZeroFee = document.getElementById('inp-joint-zero-fee').checked;
   jointBrokerage = {
     enabled: document.getElementById('inp-dca-enabled').checked,
     bankCode: document.getElementById('inp-dca-bank').value || '808',
@@ -898,6 +904,7 @@ function renderJointTab() {
     brokerage: jointBrokerage,
     reinvestRate: jointReinvestRate,
     rateRule: jointRateRule,
+    preferZeroFee: jointPreferZeroFee,
   });
 
   const banner = document.getElementById('joint-verdict-banner');
@@ -1072,6 +1079,10 @@ document.addEventListener('DOMContentLoaded', () => {
     saveDeposits();
   });
   document.getElementById('inp-joint-rule').addEventListener('change', () => {
+    renderJointTab();
+    saveDeposits();
+  });
+  document.getElementById('inp-joint-zero-fee').addEventListener('change', () => {
     renderJointTab();
     saveDeposits();
   });
