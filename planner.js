@@ -462,6 +462,7 @@ export function simulateJointSchedule(
 
   const deductForCashNeed = (amountNeeded, curDateStr) => {
     let rem = amountNeeded;
+    const breakdown = [];
     const targetBanks = getNewFundsTargetBanks(curDateStr);
     // 優先扣除「限新資金優利方案的目標銀行」既有舊資金，保留他行新資金資格
     const orderedKeys = Array.from(bankPools.keys()).sort((a, b) => {
@@ -476,8 +477,9 @@ export function simulateJointSchedule(
       const take = Math.min(avail, rem);
       bankPools.set(k, avail - take);
       rem -= take;
+      breakdown.push({ bankCode: k, amount: take });
     }
-    return amountNeeded - rem;
+    return { totalDeducted: amountNeeded - rem, breakdown };
   };
 
   const preferZeroFee = options.preferZeroFee !== false;
@@ -507,6 +509,14 @@ export function simulateJointSchedule(
   // 追蹤各銀行累積的待轉證券戶利息，以及每家銀行每月 (bankCode|YYYY-MM) 已用免手續費跨行轉帳次數
   const accruedInterestByBank = new Map();
   const freeTransferUsed = new Map();
+  const pendingTransitInterest = [];
+  const getUnarrivedTransitInterest = (curDateStr) => {
+    let sum = 0;
+    for (const item of pendingTransitInterest) {
+      if (item.arrivalDate > curDateStr) sum += item.amount;
+    }
+    return sum;
+  };
 
   const getFreeLimit = (bankCode) => (transit && bankCode === transitBank ? transitFreeLimit : 1);
 
@@ -670,22 +680,32 @@ export function simulateJointSchedule(
     } else if (ev.type === 'cash_need') {
       const availTotal = getTotalCash();
       const shortfall = Math.max(0, ev.amount - availTotal);
+      let deductRes;
       if (shortfall > 0) {
         feasible = false;
         maxShortfall = Math.max(maxShortfall, shortfall);
-        deductForCashNeed(availTotal, ev.date);
+        deductRes = deductForCashNeed(availTotal, ev.date);
         deficit += shortfall;
       } else {
-        deductForCashNeed(ev.amount, ev.date);
+        deductRes = deductForCashNeed(ev.amount, ev.date);
       }
       clampAccruedInterest();
+      const dedText =
+        deductRes.breakdown.length > 0
+          ? `由 ${deductRes.breakdown
+              .map((b) => `${b.bankCode === 'OTHER' ? '他行' : b.bankCode} 扣 ${b.amount.toLocaleString()}`)
+              .join('、')}`
+          : '';
       timeline.push({
         date: ev.date,
         type: 'cash_need',
         title: `支付用錢需求「${ev.need.name || '用款'}」`,
         delta: -ev.amount,
         cashAfter: getTotalCash() - deficit,
-        detail: shortfall > 0 ? `資金不足，缺口 NT$ ${shortfall.toLocaleString()}` : '資金充足（已優先保留新資金來源）',
+        detail:
+          shortfall > 0
+            ? `資金不足，缺口 NT$ ${shortfall.toLocaleString()}${dedText ? `（${dedText}）` : ''}`
+            : `資金充足（已優先保留新資金來源${dedText ? `｜${dedText}` : ''}）`,
       });
     } else if (ev.type === 'dca_transfer' && brokerage && deficit === 0) {
       // 於每月定期定額扣款日，將累積利息（轉運銀行內已匯集之各行利息、或本行直接轉）統一轉入證券戶
@@ -695,7 +715,9 @@ export function simulateJointSchedule(
       for (const [bCode, acc] of Array.from(accruedInterestByBank.entries())) {
         if (acc <= 0 || safeBudget <= 0) continue;
         const availInBank = bankPools.get(bCode) || 0;
-        const want = Math.min(acc, availInBank, safeBudget);
+        const unarrived = transit && bCode === transitBank ? getUnarrivedTransitInterest(ev.date) : 0;
+        const readyAcc = Math.max(0, acc - unarrived);
+        const want = Math.min(readyAcc, availInBank, safeBudget);
         if (want <= 0) continue;
 
         const isIntra = Boolean(brokerageBank && bCode === brokerageBank);
@@ -772,6 +794,17 @@ export function simulateJointSchedule(
         recordMonthlyInterest(pBank, ev.date, ev.interest);
         if (brokerage) {
           accruedInterestByBank.set(pBank, (accruedInterestByBank.get(pBank) || 0) + ev.interest);
+          const ym = ev.date.slice(0, 7);
+          const [yy, mm] = ym.split('-').map(Number);
+          const lastDayOfMonth = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+          const dcaCutoffDay = Math.min(dcaDay, lastDayOfMonth);
+          if (Number(ev.date.slice(8, 10)) <= dcaCutoffDay) {
+            const k = `${ym}|${pBank}`;
+            const prev = lastInterestDateMap.get(k);
+            if (!prev || ev.date > prev) {
+              lastInterestDateMap.set(k, ev.date);
+            }
+          }
         }
       }
       timeline.push({
@@ -782,6 +815,23 @@ export function simulateJointSchedule(
         delta: ev.amount,
         cashAfter: getTotalCash() - deficit,
         detail: `含優利利息 NT$ ${ev.interest.toLocaleString()}`,
+      });
+    } else if (ev.type === 'promo_forward') {
+      const t = ev.transfer;
+      timeline.push({
+        date: ev.date,
+        type: 'promo_forward',
+        bankCode: t.fromBankCode,
+        title: `轉運銀行分撥至優利銀行（${t.fromBankCode} → ${t.toBankCode}）`,
+        delta: 0,
+        cashAfter: getTotalCash() - deficit,
+        detail: `匯出本金 NT$ ${t.amount.toLocaleString()} 至「${ev.promoName}」｜${
+          t.isFree ? '免手續費' : '⚠️ 超次手續費 NT$ 15'
+        }｜${
+          t.isDesignated
+            ? '已約定・當日到帳'
+            : `未約定・需等 2 營業日（預計 ${t.arrivalDate} 到帳）`
+        }`,
       });
     }
 
@@ -902,9 +952,24 @@ export function simulateJointSchedule(
                   latestArrivalDate = hop2Timing.arrivalDate;
                 }
 
+                if (sweepInt > 0 && hop1Timing.arrivalDate > ev.date) {
+                  pendingTransitInterest.push({
+                    arrivalDate: hop1Timing.arrivalDate,
+                    amount: sweepInt,
+                  });
+                }
+
                 const hop1Fee = recordTransferFee(k, transitBank, ev.date);
                 const hop2Fee = recordTransferFee(transitBank, targetBank, hop2Date);
                 totalTransferFees += hop1Fee.fee + hop2Fee.fee;
+                if (hop1Fee.fee > 0) {
+                  const remK = bankPools.get(k) || 0;
+                  bankPools.set(k, Math.max(0, remK - hop1Fee.fee));
+                }
+                if (hop2Fee.fee > 0) {
+                  const remTr = bankPools.get(transitBank) || 0;
+                  bankPools.set(transitBank, Math.max(0, remTr - hop2Fee.fee));
+                }
 
                 const hop1Obj = {
                   date: ev.date,
@@ -934,6 +999,27 @@ export function simulateJointSchedule(
                 };
                 stepTransfers.push(hop1Obj, hop2Obj);
                 transfers.push(hop1Obj, hop2Obj);
+
+                if (hop2Date > ev.date) {
+                  const fwdEvent = {
+                    date: hop2Date,
+                    priority: 2,
+                    type: 'promo_forward',
+                    promoName: p.name,
+                    transfer: hop2Obj,
+                  };
+                  let insIdx = events.length;
+                  for (let idx = i + 1; idx < events.length; idx++) {
+                    if (
+                      events[idx].date > fwdEvent.date ||
+                      (events[idx].date === fwdEvent.date && events[idx].priority > fwdEvent.priority)
+                    ) {
+                      insIdx = idx;
+                      break;
+                    }
+                  }
+                  events.splice(insIdx, 0, fwdEvent);
+                }
               } else {
                 // 直接跨行匯入目標行（或轉運銀行本身直接轉出）
                 const tTiming = calcTransferTiming(k, targetBank, ev.date);
@@ -1085,6 +1171,12 @@ export function simulateJointSchedule(
           markInterestSwept(bCode, ev.date, sweepAmt, '當月最後領息日集中轉至轉運銀行');
 
           const sweepTiming = calcTransferTiming(bCode, transitBank, ev.date);
+          if (sweepTiming.arrivalDate > ev.date) {
+            pendingTransitInterest.push({
+              arrivalDate: sweepTiming.arrivalDate,
+              amount: sweepAmt,
+            });
+          }
           const sweepObj = {
             date: ev.date,
             fromBankCode: bCode,
@@ -1129,6 +1221,10 @@ export function simulateJointSchedule(
   }
 
   const finalBankCash = getTotalCash() - deficit;
+  const finalBankBalances = Array.from(bankPools.entries())
+    .filter(([, amount]) => amount > 0)
+    .map(([bankCode, amount]) => ({ bankCode, amount }))
+    .sort((a, b) => b.amount - a.amount);
   const monthlyBankInterestSummary = Array.from(monthlyBankInterestMap.values()).sort(
     (a, b) => a.yearMonth.localeCompare(b.yearMonth) || a.bankCode.localeCompare(b.bankCode)
   );
@@ -1138,6 +1234,7 @@ export function simulateJointSchedule(
     maxShortfall,
     horizonDate: horizonDateStr,
     finalBankCash,
+    finalBankBalances,
     totalBrokerageInvested,
     totalTransferFees,
     finalCashWealth: finalBankCash + totalBrokerageInvested,

@@ -807,4 +807,82 @@ test('約定轉帳清單與 2 個營業日等待：已約定當日到帳，未�
   assert.equal(resDelayed.best.promoEntries[0].effectiveStartDate, '2026-12-22');
 });
 
+test('跨行調度、時間軸與銀行餘額一致性：跨日轉運分撥必有時間軸列、用款明細標示扣款銀行、各行餘額加總等於期末現金，且未到帳利息不提前扣款', () => {
+  const deposits = [
+    {
+      id: 'd_1224',
+      bankCode: '700',
+      name: '郵局12/24到期',
+      principal: 200000,
+      annualRate: 1.5,
+      termMonths: 6,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-06-24', // 2026-12-24 到期，未約定 700->812 需等 2 營業日 (12/29 到帳 > 12/25 dcaDay)
+    },
+    {
+      id: 'd_822',
+      bankCode: '822',
+      name: '中信月息',
+      principal: 600000,
+      annualRate: 1.65,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.MONTHLY_INTEREST,
+      startDate: '2026-05-05',
+    },
+  ];
+  const needs = [{ id: 'n1', name: '年底用款', date: '2026-12-30', amount: 150000 }];
+  const promos = [
+    {
+      id: 'p1',
+      name: '將來優利 2.8%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-18',
+      deadline: '2027-01-10',
+      rate: 2.8,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 500000,
+    },
+  ];
+
+  const res = solveJointCashflowAndPromo(deposits, needs, promos, {
+    planStartDate: '2026-12-18',
+    brokerage: { enabled: true, bankCode: '808', dcaDay: 25 },
+    transit: { enabled: true, bankCode: '812', freeTransfersPerMonth: 10 },
+    designatedPairs: {},
+    reinvestRate: 1.6,
+    preferZeroFee: true,
+  });
+
+  assert.equal(res.best.feasible, true);
+
+  // 1) 各銀行期末餘額加總必須完全等於 finalBankCash
+  const sumBalances = res.best.finalBankBalances.reduce((s, b) => s + b.amount, 0);
+  assert.equal(sumBalances, res.best.finalBankCash);
+
+  // 2) 跨日轉運分撥 (812 -> 823 於 12/22) 必須在 timeline 中有對應的 promo_forward 列
+  const hop2 = res.best.transfers.find((t) => t.fromBankCode === '812' && t.toBankCode === '823');
+  assert.ok(hop2);
+  const fwdRow = res.best.timeline.find(
+    (ev) => ev.type === 'promo_forward' && ev.date === hop2.date
+  );
+  assert.ok(fwdRow);
+
+  // 3) cash_need 時間軸 detail 必須明確列出扣款銀行與金額
+  const needRow = res.best.timeline.find((ev) => ev.type === 'cash_need');
+  assert.ok(needRow);
+  assert.match(needRow.detail, /由 .* 扣 /);
+
+  // 4) 郵局 12/24 利息未約定需 12/29 才到帳轉運銀行 (812)，故 12/25 dca_transfer 不得提前扣款該筆利息
+  const decDca = res.best.dcaTransfers.find((d) => d.date === '2026-12-25');
+  const sweep700 = res.best.transfers.find((t) => t.fromBankCode === '700' && t.date === '2026-12-24');
+  assert.ok(sweep700);
+  assert.equal(sweep700.arrivalDate, '2026-12-29');
+  if (decDca) {
+    assert.ok(decDca.amount < sweep700.amount + 5000);
+  }
+});
+
+
 

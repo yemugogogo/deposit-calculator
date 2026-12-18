@@ -1034,12 +1034,22 @@ function renderJointTab() {
     transferBanner.classList.add('hidden');
   }
 
+  const bankBalText =
+    Array.isArray(best.finalBankBalances) && best.finalBankBalances.length > 0
+      ? best.finalBankBalances
+          .map((b) => `${escapeHTML(formatBankLabel(b.bankCode))} ${fmtTWD(b.amount)}`)
+          .join('｜')
+      : '無';
+
   cardsEl.innerHTML = `
     <div class="rec-card best">
       <div class="kpi-label">期末總資產（銀行現金＋證券投入，至 ${best.horizonDate}）</div>
       <div class="tabular-nums" style="font-size: 1.2rem; font-weight: 700;">${fmtTWD(best.finalCashWealth)}</div>
       <div class="text-muted" style="font-size: 0.78rem;">
         銀行現金 ${fmtTWD(best.finalBankCash)}・已轉證券戶 <strong class="text-success">${fmtTWD(best.totalBrokerageInvested || 0)}</strong>
+      </div>
+      <div class="text-muted" style="font-size: 0.72rem; margin-top: 4px;">
+        各銀行餘額：${bankBalText}
       </div>
     </div>
     <div class="rec-card">
@@ -1093,6 +1103,7 @@ function renderJointTab() {
     if (t === 'maturity') return '<span class="badge badge-success">自然到期</span>';
     if (t === 'cash_need') return '<span class="badge badge-error">支付用款</span>';
     if (t === 'transit_sweep') return '<span class="badge badge-warning">匯集轉運</span>';
+    if (t === 'promo_forward') return '<span class="badge badge-primary">轉運分撥</span>';
     if (t === 'dca_transfer') return '<span class="badge badge-primary">證券定期定額</span>';
     if (t === 'promo_invest') return '<span class="badge badge-primary">轉存優利</span>';
     if (t === 'promo_maturity') return '<span class="badge badge-success">優利到期</span>';

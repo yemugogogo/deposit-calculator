@@ -1,4 +1,4 @@
-const CACHE_NAME = 'twd-deposit-v12';
+const CACHE_NAME = 'twd-deposit-v13';
 const ASSETS = [
   './',
   './index.html',
