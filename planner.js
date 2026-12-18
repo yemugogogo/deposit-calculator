@@ -10,6 +10,152 @@ import {
 } from './calculator.js';
 
 /**
+ * 台灣銀行業國定假日／連假補假清單（2025–2028 年，不含一般週六日）
+ * 用於計算未綁定約定轉帳時「2 個營業日」之精確順延／前置日
+ */
+export const TW_BANK_HOLIDAYS = new Set([
+  // 2025
+  '2025-01-01',
+  '2025-01-27', '2025-01-28', '2025-01-29', '2025-01-30', '2025-01-31',
+  '2025-02-28',
+  '2025-04-03', '2025-04-04',
+  '2025-05-01', '2025-05-30',
+  '2025-09-29', '2025-10-06', '2025-10-10', '2025-10-24', '2025-12-25',
+  // 2026
+  '2026-01-01',
+  '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20',
+  '2026-02-27',
+  '2026-04-03', '2026-04-06',
+  '2026-05-01',
+  '2026-06-19',
+  '2026-09-25', '2026-09-28',
+  '2026-10-09', '2026-10-26',
+  '2026-12-25',
+  // 2027
+  '2027-01-01',
+  '2027-02-04', '2027-02-05', '2027-02-08', '2027-02-09', '2027-02-10',
+  '2027-03-01',
+  '2027-04-05',
+  '2027-04-30',
+  '2027-06-09',
+  '2027-09-15', '2027-09-28',
+  '2027-10-11', '2027-10-25',
+  '2027-12-24',
+  // 2028
+  '2028-01-03',
+  '2028-01-25', '2028-01-26', '2028-01-27', '2028-01-28', '2028-01-31',
+  '2028-02-28',
+  '2028-04-04',
+  '2028-05-01',
+  '2028-05-29',
+  '2028-09-28', '2028-10-02', '2028-10-10', '2028-10-25', '2028-12-25',
+]);
+
+export function isTaiwanBusinessDay(dateOrStr) {
+  const d = typeof dateOrStr === 'string' ? parseDateUTC(dateOrStr) : dateOrStr;
+  const dow = d.getUTCDay();
+  if (dow === 0 || dow === 6) return false;
+  return !TW_BANK_HOLIDAYS.has(formatDateUTC(d));
+}
+
+/**
+ * 以台灣銀行營業日計算加減 N 個營業日（N > 0 往後順延，N < 0 往前推算）
+ */
+export function addBusinessDaysTW(dateStr, businessDays) {
+  if (!businessDays) return dateStr;
+  const d = parseDateUTC(dateStr);
+  const step = businessDays > 0 ? 1 : -1;
+  let remaining = Math.abs(businessDays);
+  let guard = 0;
+  while (remaining > 0 && guard < 120) {
+    d.setUTCDate(d.getUTCDate() + step);
+    if (isTaiwanBusinessDay(d)) {
+      remaining--;
+    }
+    guard++;
+  }
+  return formatDateUTC(d);
+}
+
+/**
+ * 根據目前的定存、活存、優利方案、轉運銀行與證券戶設定，
+ * 自動列出所有可能用到的「單向跨行轉帳路徑 (轉出銀行 -> 轉入銀行)」供使用者勾選是否已綁定約定轉帳
+ */
+export function getRequiredTransferPairs(deposits = [], promoPlans = [], options = {}) {
+  const transit =
+    options.transit && options.transit.enabled && options.transit.bankCode
+      ? options.transit.bankCode
+      : '';
+  const brokerage =
+    options.brokerage && options.brokerage.enabled && options.brokerage.bankCode
+      ? options.brokerage.bankCode
+      : '';
+
+  const sourceBanks = new Set();
+  for (const d of deposits) {
+    if (d.bankCode && d.bankCode !== 'OTHER') sourceBanks.add(d.bankCode);
+  }
+  for (const b of options.cashBuckets || []) {
+    if (b.bankCode && b.bankCode !== 'OTHER' && Number(b.amount) > 0) {
+      sourceBanks.add(b.bankCode);
+    }
+  }
+
+  const promoBanks = new Set();
+  for (const p of promoPlans) {
+    if (p.bankCode && p.bankCode !== 'OTHER') promoBanks.add(p.bankCode);
+  }
+
+  const pairMap = new Map();
+  const addPair = (fromBankCode, toBankCode, reason) => {
+    if (!fromBankCode || !toBankCode || fromBankCode === toBankCode) return;
+    if (fromBankCode === 'OTHER' || toBankCode === 'OTHER') return;
+    const key = `${fromBankCode}|${toBankCode}`;
+    if (!pairMap.has(key)) {
+      pairMap.set(key, { key, fromBankCode, toBankCode, reasons: new Set([reason]) });
+    } else {
+      pairMap.get(key).reasons.add(reason);
+    }
+  };
+
+  if (transit) {
+    for (const src of sourceBanks) {
+      addPair(src, transit, '匯入轉運銀行');
+    }
+    for (const pb of promoBanks) {
+      addPair(pb, transit, '優利到期／月息匯入轉運銀行');
+      addPair(transit, pb, '轉運銀行分撥至優利銀行');
+    }
+    if (brokerage) {
+      addPair(transit, brokerage, '轉運銀行定期定額轉入證券戶');
+    }
+  } else {
+    for (const src of sourceBanks) {
+      for (const pb of promoBanks) {
+        addPair(src, pb, '直接跨行轉存優利');
+      }
+      if (brokerage) {
+        addPair(src, brokerage, '定期定額轉入證券戶');
+      }
+    }
+    if (brokerage) {
+      for (const pb of promoBanks) {
+        addPair(pb, brokerage, '優利利息定期定額轉入證券戶');
+      }
+    }
+  }
+
+  return Array.from(pairMap.values())
+    .map((item) => ({
+      key: item.key,
+      fromBankCode: item.fromBankCode,
+      toBankCode: item.toBankCode,
+      reason: Array.from(item.reasons).join('、'),
+    }))
+    .sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/**
  * 產生單筆定存在 [minDateStr, maxDateStr] 區間內的關鍵候選解約日：
  * 包含區間起點、各重要事件日、以及滿 1/3/6/9/12/24/36 個月的階梯利率門檻日
  */
@@ -364,6 +510,31 @@ export function simulateJointSchedule(
 
   const getFreeLimit = (bankCode) => (transit && bankCode === transitBank ? transitFreeLimit : 1);
 
+  const designatedRaw = options.designatedPairs || {};
+  const isPairDesignated = (fromCode, toCode) => {
+    if (!fromCode || !toCode || fromCode === toCode) return true;
+    if (fromCode === 'OTHER' || toCode === 'OTHER') return true;
+    const key = `${fromCode}|${toCode}`;
+    if (designatedRaw instanceof Set) return designatedRaw.has(key);
+    if (Array.isArray(designatedRaw)) return designatedRaw.includes(key);
+    return Boolean(designatedRaw[key]);
+  };
+  const calcTransferTiming = (fromCode, toCode, dateStr) => {
+    const designated = isPairDesignated(fromCode, toCode);
+    const waitBusinessDays = designated ? 0 : 2;
+    const arrivalDate = designated ? dateStr : addBusinessDaysTW(dateStr, 2);
+    return { isDesignated: designated, waitBusinessDays, arrivalDate };
+  };
+  const getPromoArrivalDate = (fromCode, targetBank, dateStr) => {
+    if (!targetBank || fromCode === targetBank) return dateStr;
+    if (transit && fromCode !== transitBank && targetBank !== transitBank) {
+      const hop1 = calcTransferTiming(fromCode, transitBank, dateStr);
+      const hop2 = calcTransferTiming(transitBank, targetBank, hop1.arrivalDate);
+      return hop2.arrivalDate;
+    }
+    return calcTransferTiming(fromCode, targetBank, dateStr).arrivalDate;
+  };
+
   const recordMonthlyInterest = (bankCode, dateStr, intAmt) => {
     if (!intAmt || intAmt <= 0) return;
     const ym = dateStr.slice(0, 7);
@@ -554,6 +725,7 @@ export function simulateJointSchedule(
           );
         }
 
+        const dcaTiming = calcTransferTiming(bCode, brokerageBank || 'BROKERAGE', ev.date);
         const dcaObj = {
           date: ev.date,
           fromBankCode: bCode,
@@ -562,16 +734,25 @@ export function simulateJointSchedule(
           isIntraBank: feeInfo.isIntraBank,
           isFree: feeInfo.isFree,
           fee: feeInfo.fee,
+          isDesignated: dcaTiming.isDesignated,
+          waitBusinessDays: dcaTiming.waitBusinessDays,
+          arrivalDate: dcaTiming.arrivalDate,
         };
         dcaTransfers.push(dcaObj);
 
-        const feeText = feeInfo.isIntraBank
+        const baseFeeText = feeInfo.isIntraBank
           ? '同行轉帳免手續費'
           : transit && bCode === transitBank
           ? `由轉運銀行統一轉入證券戶（使用轉運銀行免費額度）`
           : feeInfo.isFree
           ? '使用本月 1 次免手續費額度'
           : '⚠️ 已超過本月免手續費次數，手續費 NT$ 15';
+        const designatedText = feeInfo.isIntraBank
+          ? ''
+          : dcaTiming.isDesignated
+          ? '｜已約定・當日到帳'
+          : `｜未約定・需等 2 營業日（預計 ${dcaTiming.arrivalDate} 到帳）`;
+        const feeText = `${baseFeeText}${designatedText}`;
 
         timeline.push({
           date: ev.date,
@@ -648,6 +829,10 @@ export function simulateJointSchedule(
           .filter((k) => {
             if ((bankPools.get(k) || 0) <= 0) return false;
             if (p.requireNewFunds && targetBank && k === targetBank) return false;
+            if (targetBank && k !== targetBank) {
+              const arrDt = getPromoArrivalDate(k, targetBank, ev.date);
+              if (arrDt > p.deadline) return false;
+            }
             if (preferZeroFee && targetBank && k !== targetBank) {
               const used = freeTransferUsed.get(`${k}|${curYm}`) || 0;
               if (used >= getFreeLimit(k)) return false;
@@ -682,6 +867,7 @@ export function simulateJointSchedule(
           let ownBankUsed = 0;
           const safeBudgetForInterestSweep = Math.max(0, safeCash - toInvest);
           let remSweepBudget = safeBudgetForInterestSweep;
+          let latestArrivalDate = ev.date;
 
           for (const k of eligibleKeys) {
             if (remToTake <= 0) break;
@@ -709,8 +895,15 @@ export function simulateJointSchedule(
                   markInterestSwept(k, ev.date, sweepInt, '併同優利本金轉至轉運銀行');
                 }
 
+                const hop1Timing = calcTransferTiming(k, transitBank, ev.date);
+                const hop2Date = hop1Timing.arrivalDate;
+                const hop2Timing = calcTransferTiming(transitBank, targetBank, hop2Date);
+                if (hop2Timing.arrivalDate > latestArrivalDate) {
+                  latestArrivalDate = hop2Timing.arrivalDate;
+                }
+
                 const hop1Fee = recordTransferFee(k, transitBank, ev.date);
-                const hop2Fee = recordTransferFee(transitBank, targetBank, ev.date);
+                const hop2Fee = recordTransferFee(transitBank, targetBank, hop2Date);
                 totalTransferFees += hop1Fee.fee + hop2Fee.fee;
 
                 const hop1Obj = {
@@ -721,22 +914,32 @@ export function simulateJointSchedule(
                   promoName: p.name,
                   isFree: hop1Fee.isFree,
                   fee: hop1Fee.fee,
+                  isDesignated: hop1Timing.isDesignated,
+                  waitBusinessDays: hop1Timing.waitBusinessDays,
+                  arrivalDate: hop1Timing.arrivalDate,
                   note: sweepInt > 0 ? `本金 ${take.toLocaleString()}＋當月累計利息 ${sweepInt.toLocaleString()}` : '轉運中轉',
                 };
                 const hop2Obj = {
-                  date: ev.date,
+                  date: hop2Date,
                   fromBankCode: transitBank,
                   toBankCode: targetBank,
                   amount: take,
                   promoName: p.name,
                   isFree: hop2Fee.isFree,
                   fee: hop2Fee.fee,
+                  isDesignated: hop2Timing.isDesignated,
+                  waitBusinessDays: hop2Timing.waitBusinessDays,
+                  arrivalDate: hop2Timing.arrivalDate,
                   note: '由轉運銀行分撥至優利銀行',
                 };
                 stepTransfers.push(hop1Obj, hop2Obj);
                 transfers.push(hop1Obj, hop2Obj);
               } else {
                 // 直接跨行匯入目標行（或轉運銀行本身直接轉出）
+                const tTiming = calcTransferTiming(k, targetBank, ev.date);
+                if (tTiming.arrivalDate > latestArrivalDate) {
+                  latestArrivalDate = tTiming.arrivalDate;
+                }
                 const feeInfo = recordTransferFee(k, targetBank, ev.date);
                 totalTransferFees += feeInfo.fee;
                 if (feeInfo.fee > 0) {
@@ -753,6 +956,9 @@ export function simulateJointSchedule(
                   promoName: p.name,
                   isFree: feeInfo.isFree,
                   fee: feeInfo.fee,
+                  isDesignated: tTiming.isDesignated,
+                  waitBusinessDays: tTiming.waitBusinessDays,
+                  arrivalDate: tTiming.arrivalDate,
                 };
                 stepTransfers.push(tObj);
                 transfers.push(tObj);
@@ -763,12 +969,17 @@ export function simulateJointSchedule(
           }
           clampAccruedInterest();
 
+          const actualPromoEndStr =
+            latestArrivalDate > ev.date
+              ? formatDateUTC(addMonthsUTC(parseDateUTC(latestArrivalDate), p.termMonths))
+              : promoEndStr;
           const pInt = Math.round(toInvest * (Math.pow(1 + p.rate / 100 / 12, p.termMonths) - 1));
           p.investedSoFar += toInvest;
           totalPromoInterest += pInt;
 
           const entry = {
             date: ev.date,
+            effectiveStartDate: latestArrivalDate,
             promoName: p.name,
             bankCode: targetBank,
             requireNewFunds: p.requireNewFunds,
@@ -776,7 +987,7 @@ export function simulateJointSchedule(
             rate: p.rate,
             termMonths: p.termMonths,
             interest: pInt,
-            maturityDate: promoEndStr,
+            maturityDate: actualPromoEndStr,
             transfers: stepTransfers,
             ownBankUsed,
           };
@@ -789,7 +1000,9 @@ export function simulateJointSchedule(
                     (t) =>
                       `從 ${t.fromBankCode === 'OTHER' ? '他行' : t.fromBankCode} 匯 ${t.amount.toLocaleString()} 至 ${t.toBankCode}${
                         t.note ? `（${t.note}）` : ''
-                      }${t.isFree ? '（免手續費）' : '（⚠️ 超次手續費 NT$ 15）'}`
+                      }${t.isFree ? '（免手續費' : '（⚠️ 超次手續費 NT$ 15'}${
+                        t.isDesignated ? '・已約定當日到帳）' : `・未約定等 2 營業日 ${t.arrivalDate} 到帳）`
+                      }`
                   )
                   .join(' → ')}`
               : targetBank
@@ -803,11 +1016,11 @@ export function simulateJointSchedule(
             delta: -toInvest,
             cashAfter: getTotalCash(),
             transfers: stepTransfers,
-            detail: `${transferSummary ? transferSummary + '｜' : ''}預計 ${promoEndStr} 到期領息 NT$ ${pInt.toLocaleString()}`,
+            detail: `${transferSummary ? transferSummary + '｜' : ''}預計 ${actualPromoEndStr} 到期領息 NT$ ${pInt.toLocaleString()}`,
           });
 
           const matEvent = {
-            date: promoEndStr,
+            date: actualPromoEndStr,
             priority: 1,
             type: 'promo_maturity',
             promo: p,
@@ -871,6 +1084,7 @@ export function simulateJointSchedule(
           );
           markInterestSwept(bCode, ev.date, sweepAmt, '當月最後領息日集中轉至轉運銀行');
 
+          const sweepTiming = calcTransferTiming(bCode, transitBank, ev.date);
           const sweepObj = {
             date: ev.date,
             fromBankCode: bCode,
@@ -879,6 +1093,9 @@ export function simulateJointSchedule(
             promoName: '月利息匯集至轉運銀行',
             isFree: feeInfo.isFree,
             fee: feeInfo.fee,
+            isDesignated: sweepTiming.isDesignated,
+            waitBusinessDays: sweepTiming.waitBusinessDays,
+            arrivalDate: sweepTiming.arrivalDate,
           };
           transfers.push(sweepObj);
 
@@ -891,6 +1108,10 @@ export function simulateJointSchedule(
             cashAfter: getTotalCash() - deficit,
             detail: `金額 NT$ ${sweepAmt.toLocaleString()}｜${
               feeInfo.isFree ? '使用本月 1 次免手續費額度' : '⚠️ 手續費 NT$ 15'
+            }｜${
+              sweepTiming.isDesignated
+                ? '已約定・當日到帳'
+                : `未約定・需等 2 營業日（預計 ${sweepTiming.arrivalDate} 到帳）`
             }（待扣款日統一轉入證券戶）`,
           });
         }
@@ -946,7 +1167,11 @@ export function solveJointCashflowAndPromo(
   const preferZeroFee = options.preferZeroFee !== false;
   const eventDates = [
     ...cashNeeds.map((n) => n.date).filter(Boolean),
-    ...promoPlans.map((p) => p.deadline).filter(Boolean),
+    ...promoPlans.flatMap((p) =>
+      p.deadline
+        ? [p.deadline, addBusinessDaysTW(p.deadline, -2), addBusinessDaysTW(p.deadline, -4)]
+        : []
+    ),
   ];
 
   // 基準線：完全不提前解約（若連用錢需求都無法滿足，則 baseline.feasible = false）

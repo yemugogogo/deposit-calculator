@@ -24,6 +24,7 @@ import {
 } from './banks.js';
 import {
   solveJointCashflowAndPromo,
+  getRequiredTransferPairs,
 } from './planner.js';
 
 const STORAGE_PLAIN_KEY = 'twd_fixed_deposits_v1';
@@ -92,6 +93,7 @@ const DEFAULT_JOINT_TRANSIT = { enabled: false, bankCode: '812', freeTransfersPe
 let jointCashBuckets = DEFAULT_JOINT_CASH_BUCKETS.map((b) => ({ ...b }));
 let jointBrokerage = { ...DEFAULT_JOINT_BROKERAGE };
 let jointTransit = { ...DEFAULT_JOINT_TRANSIT };
+let jointDesignatedPairs = {};
 let jointReinvestRate = 1.6;
 let jointRateRule = 'board_80';
 let jointPreferZeroFee = true;
@@ -121,12 +123,13 @@ function syncJointInputsFromState() {
 
 function buildStatePayload() {
   return {
-    version: 5,
+    version: 6,
     deposits,
     jointConfig: {
       cashBuckets: jointCashBuckets,
       brokerage: jointBrokerage,
       transit: jointTransit,
+      designatedPairs: jointDesignatedPairs,
       reinvestRate: jointReinvestRate,
       rateRule: jointRateRule,
       preferZeroFee: jointPreferZeroFee,
@@ -163,6 +166,11 @@ function applyLoadedState(parsed) {
           bankCode: jc.transit.bankCode || '812',
           freeTransfersPerMonth: Math.max(1, Number(jc.transit.freeTransfersPerMonth) || 10),
         };
+      }
+      if (jc.designatedPairs && typeof jc.designatedPairs === 'object') {
+        jointDesignatedPairs = { ...jc.designatedPairs };
+      } else {
+        jointDesignatedPairs = {};
       }
       jointReinvestRate = Number.isFinite(Number(jc.reinvestRate)) ? Number(jc.reinvestRate) : 1.6;
       jointRateRule = jc.rateRule === 'original_80' ? 'original_80' : 'board_80';
@@ -898,6 +906,41 @@ function renderJointPromos() {
     .join('');
 }
 
+function renderJointDesignatedPairs() {
+  const wrap = document.getElementById('joint-designated-list');
+  if (!wrap) return;
+  const pairs = getRequiredTransferPairs(deposits, jointPromos, {
+    cashBuckets: jointCashBuckets,
+    brokerage: jointBrokerage,
+    transit: jointTransit,
+  });
+  if (pairs.length === 0) {
+    wrap.innerHTML =
+      '<div class="text-muted" style="font-size: 0.78rem;">目前尚無需跨行調度的銀行路徑（同銀行互轉免約定）。</div>';
+    return;
+  }
+  wrap.innerHTML = pairs
+    .map((p) => {
+      const checked = Boolean(jointDesignatedPairs[p.key]);
+      return `
+        <label style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid ${
+          checked ? 'var(--primary)' : 'var(--border)'
+        }; border-radius: 8px; background: ${
+        checked ? 'rgba(37, 99, 235, 0.06)' : 'var(--bg-card)'
+      }; cursor: pointer; font-size: 0.8rem;" title="${escapeHTML(p.reason)}">
+          <input type="checkbox" data-designated-key="${escapeHTML(p.key)}" ${checked ? 'checked' : ''} />
+          <span><strong>${escapeHTML(formatBankLabel(p.fromBankCode))}</strong> → <strong>${escapeHTML(
+        formatBankLabel(p.toBankCode)
+      )}</strong></span>
+          <span class="badge ${checked ? 'badge-success' : 'badge-warning'}" style="font-size: 0.7rem;">
+            ${checked ? '已約定・當日' : '未約定・2營業日'}
+          </span>
+        </label>
+      `;
+    })
+    .join('');
+}
+
 function renderJointTab() {
   renderJointCashBuckets();
   renderJointNeeds();
@@ -917,6 +960,8 @@ function renderJointTab() {
     bankCode: document.getElementById('inp-transit-bank').value || '812',
     freeTransfersPerMonth: Math.max(1, Number(document.getElementById('inp-transit-free').value) || 10),
   };
+  renderJointDesignatedPairs();
+
   const totalLiquidCash = jointCashBuckets.reduce((s, b) => s + Math.max(0, Number(b.amount) || 0), 0);
 
   const result = solveJointCashflowAndPromo(deposits, jointNeeds, jointPromos, {
@@ -924,6 +969,7 @@ function renderJointTab() {
     cashBuckets: jointCashBuckets,
     brokerage: jointBrokerage,
     transit: jointTransit,
+    designatedPairs: jointDesignatedPairs,
     reinvestRate: jointReinvestRate,
     rateRule: jointRateRule,
     preferZeroFee: jointPreferZeroFee,
@@ -981,7 +1027,7 @@ function renderJointTab() {
     transferBanner.innerHTML = `<div><strong>🔀 跨行調度／轉運匯款動作（共 ${transfers.length} 筆）：</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${transfers
       .map(
         (t) =>
-          `<li><span class="tabular-nums">${t.date}</span>：從 <strong>${escapeHTML(formatBankLabel(t.fromBankCode))}</strong> 匯入 <strong class="tabular-nums">${fmtTWD(t.amount)}</strong> 至 <strong>${escapeHTML(formatBankLabel(t.toBankCode))}</strong>（${t.note ? `${escapeHTML(t.note)}｜` : ''}${escapeHTML(t.promoName)}・${t.isFree ? '免手續費' : '⚠️ 超次手續費 NT$ 15'}）</li>`
+          `<li><span class="tabular-nums">${t.date}</span>：從 <strong>${escapeHTML(formatBankLabel(t.fromBankCode))}</strong> 匯入 <strong class="tabular-nums">${fmtTWD(t.amount)}</strong> 至 <strong>${escapeHTML(formatBankLabel(t.toBankCode))}</strong>（${t.note ? `${escapeHTML(t.note)}｜` : ''}${escapeHTML(t.promoName)}・${t.isFree ? '免手續費' : '⚠️ 超次手續費 NT$ 15'}・${t.isDesignated ? '✅ 已約定當日到帳' : `⏳ 未約定等 2 營業日，預計 <span class="tabular-nums">${t.arrivalDate}</span> 到帳`}）</li>`
       )
       .join('')}</ul></div>`;
   } else {
@@ -1134,6 +1180,37 @@ document.addEventListener('DOMContentLoaded', () => {
     saveDeposits();
   });
   document.getElementById('inp-joint-zero-fee').addEventListener('change', () => {
+    renderJointTab();
+    saveDeposits();
+  });
+
+  document.getElementById('joint-designated-list').addEventListener('change', (e) => {
+    const key = e.target.dataset.designatedKey;
+    if (!key) return;
+    if (e.target.checked) {
+      jointDesignatedPairs[key] = true;
+    } else {
+      delete jointDesignatedPairs[key];
+    }
+    renderJointTab();
+    saveDeposits();
+  });
+
+  document.getElementById('btn-designated-all').addEventListener('click', () => {
+    const pairs = getRequiredTransferPairs(deposits, jointPromos, {
+      cashBuckets: jointCashBuckets,
+      brokerage: jointBrokerage,
+      transit: jointTransit,
+    });
+    for (const p of pairs) {
+      jointDesignatedPairs[p.key] = true;
+    }
+    renderJointTab();
+    saveDeposits();
+  });
+
+  document.getElementById('btn-designated-none').addEventListener('click', () => {
+    jointDesignatedPairs = {};
     renderJointTab();
     saveDeposits();
   });
@@ -1294,6 +1371,7 @@ document.addEventListener('DOMContentLoaded', () => {
     jointCashBuckets = DEFAULT_JOINT_CASH_BUCKETS.map((b) => ({ ...b }));
     jointBrokerage = { ...DEFAULT_JOINT_BROKERAGE };
     jointTransit = { ...DEFAULT_JOINT_TRANSIT };
+    jointDesignatedPairs = {};
     jointNeeds = DEFAULT_JOINT_NEEDS.map((n) => ({ ...n }));
     jointPromos = DEFAULT_JOINT_PROMOS.map((p) => ({ ...p }));
     syncJointInputsFromState();
@@ -1308,6 +1386,7 @@ document.addEventListener('DOMContentLoaded', () => {
     jointCashBuckets = [];
     jointBrokerage = { ...DEFAULT_JOINT_BROKERAGE };
     jointTransit = { ...DEFAULT_JOINT_TRANSIT };
+    jointDesignatedPairs = {};
     jointNeeds = [];
     jointPromos = [];
     syncJointInputsFromState();

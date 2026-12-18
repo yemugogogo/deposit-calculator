@@ -26,6 +26,8 @@ import {
 import {
   getCandidateBreakDates,
   solveJointCashflowAndPromo,
+  addBusinessDaysTW,
+  getRequiredTransferPairs,
 } from './planner.js';
 
 test('整存整付：月複利與到期領息計算正確', () => {
@@ -697,6 +699,7 @@ test('轉運銀行架構：多筆月領息等待最後領息日統一轉運，�
     cashBuckets: [{ id: 'c_b1', bankCode: '004', amount: 150000 }],
     brokerage: { enabled: true, bankCode: '808', dcaDay: 25 },
     transit: { enabled: true, bankCode: '812', freeTransfersPerMonth: 10 },
+    designatedPairs: { '004|812': true, '812|823': true, '812|808': true },
     reinvestRate: 1.6,
     preferZeroFee: true,
   });
@@ -735,4 +738,73 @@ test('轉運銀行架構：多筆月領息等待最後領息日統一轉運，�
   assert.equal(decDcaB[0].toBankCode, '808');
   assert.equal(decDcaB[0].amount, expectedInterestB);
 });
+
+test('台灣銀行營業日計算：跳過週六、週日與台灣國定假日（含春節連假與行憲紀念日）', () => {
+  // 2026-12-24 (週四) + 2 營業日 -> 跳過 12/25 (週五國定假日)、12/26 (六)、12/27 (日) -> 12/28 (一) 第1營業日, 12/29 (二) 第2營業日
+  assert.equal(addBusinessDaysTW('2026-12-24', 2), '2026-12-29');
+
+  // 2026-02-13 (週五) + 2 營業日 -> 跳過 2/14~2/22 春節連假與週末 -> 2/23 (一) 第1營業日, 2/24 (二) 第2營業日
+  assert.equal(addBusinessDaysTW('2026-02-13', 2), '2026-02-24');
+
+  // 2026-12-22 (週二) - 2 營業日 -> 跳過 12/20 (日)、12/19 (六) -> 12/21 (一)、12/18 (五)
+  assert.equal(addBusinessDaysTW('2026-12-22', -2), '2026-12-18');
+});
+
+test('約定轉帳清單與 2 個營業日等待：已約定當日到帳，未約定須等 2 營業日且可能錯過優利截止日', () => {
+  const promo = [
+    {
+      id: 'p_des',
+      name: '短天期優利 3.2%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-18', // 週五
+      deadline: '2026-12-20',  // 週日
+      rate: 3.2,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 200000,
+    },
+  ];
+  const pairs = getRequiredTransferPairs([], promo, {
+    cashBuckets: [{ id: 'c1', bankCode: '004', amount: 150000 }],
+    brokerage: { enabled: true, bankCode: '808', dcaDay: 25 },
+  });
+  assert.ok(pairs.some((p) => p.key === '004|823'));
+  assert.ok(pairs.some((p) => p.key === '004|808'));
+
+  // 1) 004|823 未綁定約定轉帳：12/18 (週五) 匯出須等 2 營業日 -> 12/22 (週二) 到帳，超過截止日 12/20 -> 無法承作
+  const resUnbound = solveJointCashflowAndPromo([], [], promo, {
+    planStartDate: '2026-12-18',
+    cashBuckets: [{ id: 'c1', bankCode: '004', amount: 150000 }],
+    designatedPairs: {},
+    reinvestRate: 1.6,
+  });
+  assert.equal(resUnbound.best.promoEntries.length, 0);
+
+  // 2) 004|823 已綁定約定轉帳：12/18 當日即時到帳 -> 成功承作
+  const resBound = solveJointCashflowAndPromo([], [], promo, {
+    planStartDate: '2026-12-18',
+    cashBuckets: [{ id: 'c1', bankCode: '004', amount: 150000 }],
+    designatedPairs: { '004|823': true },
+    reinvestRate: 1.6,
+  });
+  assert.equal(resBound.best.promoEntries.length, 1);
+  assert.equal(resBound.best.transfers[0].isDesignated, true);
+  assert.equal(resBound.best.transfers[0].arrivalDate, '2026-12-18');
+
+  // 3) 截止日寬裕 (12/24) 且未綁定約定轉帳：12/18 匯出 -> 12/22 到帳起息
+  const promoLater = [{ ...promo[0], deadline: '2026-12-24' }];
+  const resDelayed = solveJointCashflowAndPromo([], [], promoLater, {
+    planStartDate: '2026-12-18',
+    cashBuckets: [{ id: 'c1', bankCode: '004', amount: 150000 }],
+    designatedPairs: {},
+    reinvestRate: 1.6,
+  });
+  assert.equal(resDelayed.best.promoEntries.length, 1);
+  assert.equal(resDelayed.best.transfers[0].isDesignated, false);
+  assert.equal(resDelayed.best.transfers[0].waitBusinessDays, 2);
+  assert.equal(resDelayed.best.transfers[0].arrivalDate, '2026-12-22');
+  assert.equal(resDelayed.best.promoEntries[0].effectiveStartDate, '2026-12-22');
+});
+
 

@@ -630,6 +630,21 @@
           </div>
         </div>
 
+        <!-- Designated Transfer Pairs Checklist -->
+        <div class="preview-box" style="margin: 0 0 14px; padding: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+            <div>
+              <strong style="font-size: 0.88rem;">🔗 需綁定約定轉帳清單（單向：轉出銀行 → 轉入銀行）</strong>
+              <span class="text-muted" style="font-size: 0.74rem; margin-left: 6px;">已勾選＝當日即時到帳；未勾選＝須等 2 個台灣營業日（跳過週六日與國定假日）才到帳</span>
+            </div>
+            <div style="display: flex; gap: 6px;">
+              <button id="btn-designated-all" type="button" class="btn btn-sm">全部已約定</button>
+              <button id="btn-designated-none" type="button" class="btn btn-sm">全部未約定</button>
+            </div>
+          </div>
+          <div id="joint-designated-list" style="display: flex; flex-wrap: wrap; gap: 8px;"></div>
+        </div>
+
         <div class="grid-2" style="gap: 16px;">
           <!-- Cash Needs Builder -->
           <div class="preview-box" style="margin: 0; padding: 12px;">
