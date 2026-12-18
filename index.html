@@ -583,6 +583,27 @@
           <div id="joint-cash-list" class="stack" style="gap: 8px;"></div>
         </div>
 
+        <!-- Brokerage DCA Settings -->
+        <div class="preview-box" style="margin: 0 0 14px; padding: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+            <label style="display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.88rem; cursor: pointer;">
+              <input id="inp-dca-enabled" type="checkbox" />
+              <span>📈 啟用每月利息投入證券戶定期定額（0% 活存證券交割戶）</span>
+            </label>
+            <span class="text-muted" style="font-size: 0.74rem;">同銀行每月 1 次免手續費跨行轉帳；同月利息將集中於扣款日一次轉出</span>
+          </div>
+          <div class="grid-2" style="gap: 10px;">
+            <div>
+              <label for="inp-dca-bank" class="form-label">證券交割戶銀行（同行轉入免扣免費次數）</label>
+              <select id="inp-dca-bank" class="form-control" style="padding: 6px 8px; font-size: 0.85rem;"></select>
+            </div>
+            <div>
+              <label for="inp-dca-day" class="form-label">每月定期定額扣款 / 集中轉入日（1～31 號）</label>
+              <input id="inp-dca-day" type="number" class="form-control tabular-nums" min="1" max="31" value="25" style="padding: 6px 8px; font-size: 0.85rem;" />
+            </div>
+          </div>
+        </div>
+
         <div class="grid-2" style="gap: 16px;">
           <!-- Cash Needs Builder -->
           <div class="preview-box" style="margin: 0; padding: 12px;">

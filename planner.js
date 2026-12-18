@@ -117,6 +117,7 @@ export function simulateJointSchedule(
         bankCode: depBank,
         amount: ev.netCashReceived,
         earlyInterest: ev.earlyInterest,
+        interestAmount: Math.max(0, ev.earlyInterest - (ev.clawbackAmount || 0)),
         earlyLoss: ev.interestLossVsMaturity,
         fullMonths: ev.fullMonths,
       });
@@ -132,6 +133,7 @@ export function simulateJointSchedule(
               deposit: s,
               bankCode: depBank,
               amount: sch.interest,
+              interestAmount: sch.interest,
             });
           }
         }
@@ -149,6 +151,7 @@ export function simulateJointSchedule(
                 deposit: s,
                 bankCode: depBank,
                 amount: sch.totalPayout,
+                interestAmount: sch.interest,
               });
             }
           }
@@ -161,6 +164,7 @@ export function simulateJointSchedule(
           deposit: s,
           bankCode: depBank,
           amount: s.maturityTotal,
+          interestAmount: s.totalInterest,
         });
       }
     }
@@ -174,6 +178,35 @@ export function simulateJointSchedule(
       need: n,
       amount: n.amount,
     });
+  }
+
+  // 每月證券戶定期定額扣款日事件（priority 2.5：同日先支付用款，再集中轉出當月累積利息）
+  const brokerage = options.brokerage && options.brokerage.enabled ? options.brokerage : null;
+  const brokerageBank = brokerage?.bankCode || '';
+  const dcaDay = brokerage ? Math.min(31, Math.max(1, Math.floor(Number(brokerage.dcaDay) || 25))) : 25;
+
+  if (brokerage) {
+    let curY = planStart.getUTCFullYear();
+    let curM = planStart.getUTCMonth();
+    const endY = horizonDate.getUTCFullYear();
+    const endM = horizonDate.getUTCMonth();
+    while (curY < endY || (curY === endY && curM <= endM)) {
+      const lastDay = new Date(Date.UTC(curY, curM + 1, 0)).getUTCDate();
+      const dcaDate = new Date(Date.UTC(curY, curM, Math.min(dcaDay, lastDay)));
+      const dcaDateStr = formatDateUTC(dcaDate);
+      if (dcaDateStr >= planStartStr && dcaDateStr <= horizonDateStr) {
+        events.push({
+          date: dcaDateStr,
+          priority: 2.5,
+          type: 'dca_transfer',
+        });
+      }
+      curM += 1;
+      if (curM >= 12) {
+        curM = 0;
+        curY += 1;
+      }
+    }
   }
 
   for (const p of sortedPromos) {
@@ -297,12 +330,38 @@ export function simulateJointSchedule(
   let lastCashDate = planStart;
   let idleReinvestInterest = 0;
   let totalPromoInterest = 0;
+  let totalBrokerageInvested = 0;
+  let totalTransferFees = 0;
   let feasible = true;
   let maxShortfall = 0;
   let deficit = 0;
   const timeline = [];
   const promoEntries = [];
   const transfers = [];
+  const dcaTransfers = [];
+
+  // 追蹤各銀行累積的待轉證券戶利息，以及每家銀行每月 (bankCode|YYYY-MM) 已用免手續費跨行轉帳次數
+  const accruedInterestByBank = new Map();
+  const freeTransferUsed = new Map();
+
+  const recordTransferFee = (fromBank, toBank, dateStr) => {
+    if (!fromBank || !toBank || fromBank === toBank) {
+      return { isIntraBank: true, isFree: true, fee: 0 };
+    }
+    const key = `${fromBank}|${dateStr.slice(0, 7)}`;
+    const used = freeTransferUsed.get(key) || 0;
+    freeTransferUsed.set(key, used + 1);
+    const isFree = used < 1;
+    const fee = isFree ? 0 : 15;
+    return { isIntraBank: false, isFree, fee };
+  };
+
+  const clampAccruedInterest = () => {
+    for (const [bCode, acc] of accruedInterestByBank.entries()) {
+      const avail = bankPools.get(bCode) || 0;
+      if (acc > avail) accruedInterestByBank.set(bCode, avail);
+    }
+  };
 
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
@@ -337,6 +396,13 @@ export function simulateJointSchedule(
         inflow -= cover;
       }
       addBankCash(ev.bankCode, inflow);
+      if (brokerage && ev.interestAmount > 0 && inflow > 0) {
+        const intAdd = Math.min(inflow, ev.interestAmount);
+        accruedInterestByBank.set(
+          ev.bankCode,
+          (accruedInterestByBank.get(ev.bankCode) || 0) + intAdd
+        );
+      }
       timeline.push({
         date: ev.date,
         type: ev.type,
@@ -365,6 +431,7 @@ export function simulateJointSchedule(
       } else {
         deductForCashNeed(ev.amount, ev.date);
       }
+      clampAccruedInterest();
       timeline.push({
         date: ev.date,
         type: 'cash_need',
@@ -373,12 +440,72 @@ export function simulateJointSchedule(
         cashAfter: getTotalCash() - deficit,
         detail: shortfall > 0 ? `資金不足，缺口 NT$ ${shortfall.toLocaleString()}` : '資金充足（已優先保留新資金來源）',
       });
+    } else if (ev.type === 'dca_transfer' && brokerage && deficit === 0) {
+      // 於每月定期定額扣款日，將各銀行累積的當月利息集中一次轉入證券戶（同時保留未來用錢水位）
+      const safeRemainingAll = calcSafeInvestable(ev.date, horizonDateStr, getTotalCash(), i);
+      let safeBudget = safeRemainingAll;
+
+      for (const [bCode, acc] of Array.from(accruedInterestByBank.entries())) {
+        if (acc <= 0 || safeBudget <= 0) continue;
+        const availInBank = bankPools.get(bCode) || 0;
+        const want = Math.min(acc, availInBank, safeBudget);
+        if (want <= 0) continue;
+
+        const isIntra = Boolean(brokerageBank && bCode === brokerageBank);
+        const quotaKey = `${bCode}|${ev.date.slice(0, 7)}`;
+        const usedThisMonth = freeTransferUsed.get(quotaKey) || 0;
+
+        // 若本月該行免費次數已用完且金額 <= 15 元，自動順延至下月免費時再轉，避免倒貼手續費
+        if (!isIntra && usedThisMonth >= 1 && want <= 15) {
+          continue;
+        }
+
+        const feeInfo = recordTransferFee(bCode, brokerageBank || 'BROKERAGE', ev.date);
+        const feeDeduct = Math.min(feeInfo.fee, Math.max(0, (bankPools.get(bCode) || 0) - want));
+        bankPools.set(bCode, Math.max(0, availInBank - want - feeDeduct));
+        accruedInterestByBank.set(bCode, Math.max(0, acc - want));
+        safeBudget -= want;
+        totalBrokerageInvested += want;
+        totalTransferFees += feeInfo.fee;
+
+        const dcaObj = {
+          date: ev.date,
+          fromBankCode: bCode,
+          toBankCode: brokerageBank || 'BROKERAGE',
+          amount: want,
+          isIntraBank: feeInfo.isIntraBank,
+          isFree: feeInfo.isFree,
+          fee: feeInfo.fee,
+        };
+        dcaTransfers.push(dcaObj);
+
+        const feeText = feeInfo.isIntraBank
+          ? '同行轉帳免手續費'
+          : feeInfo.isFree
+          ? '使用本月 1 次免手續費額度'
+          : '⚠️ 已超過本月 1 次免手續費，手續費 NT$ 15';
+
+        timeline.push({
+          date: ev.date,
+          type: 'dca_transfer',
+          bankCode: bCode,
+          title: `轉入證券戶定期定額（從 ${bCode === 'OTHER' ? '他行' : bCode} 集中轉出當月利息）`,
+          delta: -want,
+          cashAfter: getTotalCash() - deficit,
+          dcaTransfer: dcaObj,
+          detail: feeText,
+        });
+      }
     } else if (ev.type === 'promo_maturity') {
-      addBankCash(ev.promo.bankCode || 'OTHER', ev.amount);
+      const pBank = ev.promo.bankCode || 'OTHER';
+      addBankCash(pBank, ev.amount);
+      if (brokerage && ev.interest > 0) {
+        accruedInterestByBank.set(pBank, (accruedInterestByBank.get(pBank) || 0) + ev.interest);
+      }
       timeline.push({
         date: ev.date,
         type: 'promo_maturity',
-        bankCode: ev.promo.bankCode || 'OTHER',
+        bankCode: pBank,
         title: `優利方案「${ev.promo.name}」到期領回本息`,
         delta: ev.amount,
         cashAfter: getTotalCash() - deficit,
@@ -424,12 +551,10 @@ export function simulateJointSchedule(
             return true;
           })
           .sort((a, b) => {
-            // 若不限新資金，優先用本行資金（免跨行匯入）
             if (!p.requireNewFunds && targetBank) {
               if (a === targetBank && b !== targetBank) return -1;
               if (b === targetBank && a !== targetBank) return 1;
             }
-            // 否則優先用「不是其他限新資金方案目標行」的資金
             const aOtherTarget = otherTargetBanks.has(a) ? 1 : 0;
             const bOtherTarget = otherTargetBanks.has(b) ? 1 : 0;
             return aOtherTarget - bOtherTarget;
@@ -455,12 +580,22 @@ export function simulateJointSchedule(
             remToTake -= take;
 
             if (targetBank && k !== targetBank) {
+              const feeInfo = recordTransferFee(k, targetBank, ev.date);
+              totalTransferFees += feeInfo.fee;
+              if (feeInfo.fee > 0) {
+                const remInBank = bankPools.get(k) || 0;
+                if (remInBank >= feeInfo.fee) {
+                  bankPools.set(k, remInBank - feeInfo.fee);
+                }
+              }
               const tObj = {
                 date: ev.date,
                 fromBankCode: k,
                 toBankCode: targetBank,
                 amount: take,
                 promoName: p.name,
+                isFree: feeInfo.isFree,
+                fee: feeInfo.fee,
               };
               stepTransfers.push(tObj);
               transfers.push(tObj);
@@ -468,6 +603,7 @@ export function simulateJointSchedule(
               ownBankUsed += take;
             }
           }
+          clampAccruedInterest();
 
           const pInt = Math.round(toInvest * (Math.pow(1 + p.rate / 100 / 12, p.termMonths) - 1));
           p.investedSoFar += toInvest;
@@ -491,7 +627,12 @@ export function simulateJointSchedule(
           const transferSummary =
             stepTransfers.length > 0
               ? `需匯入：${stepTransfers
-                  .map((t) => `從 ${t.fromBankCode === 'OTHER' ? '他行' : t.fromBankCode} 匯 ${t.amount.toLocaleString()} 至 ${t.toBankCode}`)
+                  .map(
+                    (t) =>
+                      `從 ${t.fromBankCode === 'OTHER' ? '他行' : t.fromBankCode} 匯 ${t.amount.toLocaleString()} 至 ${t.toBankCode}${
+                        t.isFree ? '（免手續費）' : '（⚠️ 超次手續費 NT$ 15）'
+                      }`
+                  )
                   .join('、')}`
               : targetBank
               ? '使用本行既有資金，無須匯入'
@@ -540,17 +681,23 @@ export function simulateJointSchedule(
     idleReinvestInterest += idleInt;
   }
 
+  const finalBankCash = getTotalCash() - deficit;
+
   return {
     feasible,
     maxShortfall,
     horizonDate: horizonDateStr,
-    finalCashWealth: getTotalCash() - deficit,
+    finalBankCash,
+    totalBrokerageInvested,
+    totalTransferFees,
+    finalCashWealth: finalBankCash + totalBrokerageInvested,
     totalEarlyLoss,
     totalPromoInterest,
     idleReinvestInterest,
     breakMap: { ...breakMap },
     promoEntries,
     transfers,
+    dcaTransfers,
     timeline,
   };
 }

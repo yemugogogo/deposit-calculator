@@ -86,7 +86,10 @@ const DEFAULT_JOINT_CASH_BUCKETS = [
   { id: 'c1', bankCode: '004', amount: 0 },
 ];
 
+const DEFAULT_JOINT_BROKERAGE = { enabled: false, bankCode: '808', dcaDay: 25 };
+
 let jointCashBuckets = DEFAULT_JOINT_CASH_BUCKETS.map((b) => ({ ...b }));
+let jointBrokerage = { ...DEFAULT_JOINT_BROKERAGE };
 let jointReinvestRate = 1.6;
 let jointRateRule = 'board_80';
 let jointNeeds = DEFAULT_JOINT_NEEDS.map((n) => ({ ...n }));
@@ -95,16 +98,23 @@ let jointPromos = DEFAULT_JOINT_PROMOS.map((p) => ({ ...p }));
 function syncJointInputsFromState() {
   const reinvEl = document.getElementById('inp-joint-reinvest');
   const ruleEl = document.getElementById('inp-joint-rule');
+  const dcaEnEl = document.getElementById('inp-dca-enabled');
+  const dcaBankEl = document.getElementById('inp-dca-bank');
+  const dcaDayEl = document.getElementById('inp-dca-day');
   if (reinvEl) reinvEl.value = String(jointReinvestRate);
   if (ruleEl) ruleEl.value = jointRateRule;
+  if (dcaEnEl) dcaEnEl.checked = Boolean(jointBrokerage.enabled);
+  if (dcaBankEl && jointBrokerage.bankCode) dcaBankEl.value = jointBrokerage.bankCode;
+  if (dcaDayEl) dcaDayEl.value = String(jointBrokerage.dcaDay || 25);
 }
 
 function buildStatePayload() {
   return {
-    version: 3,
+    version: 4,
     deposits,
     jointConfig: {
       cashBuckets: jointCashBuckets,
+      brokerage: jointBrokerage,
       reinvestRate: jointReinvestRate,
       rateRule: jointRateRule,
       needs: jointNeeds,
@@ -126,6 +136,13 @@ function applyLoadedState(parsed) {
         jointCashBuckets = jc.cashBuckets;
       } else if (Number(jc.initialCash) > 0) {
         jointCashBuckets = [{ id: 'c_legacy', bankCode: '004', amount: Number(jc.initialCash) }];
+      }
+      if (jc.brokerage && typeof jc.brokerage === 'object') {
+        jointBrokerage = {
+          enabled: Boolean(jc.brokerage.enabled),
+          bankCode: jc.brokerage.bankCode || '808',
+          dcaDay: Math.min(31, Math.max(1, Number(jc.brokerage.dcaDay) || 25)),
+        };
       }
       jointReinvestRate = Number.isFinite(Number(jc.reinvestRate)) ? Number(jc.reinvestRate) : 1.6;
       jointRateRule = jc.rateRule === 'original_80' ? 'original_80' : 'board_80';
@@ -868,11 +885,17 @@ function renderJointTab() {
   const planStartDate = getTodayStr();
   jointReinvestRate = Number(document.getElementById('inp-joint-reinvest').value) || 0;
   jointRateRule = document.getElementById('inp-joint-rule').value;
+  jointBrokerage = {
+    enabled: document.getElementById('inp-dca-enabled').checked,
+    bankCode: document.getElementById('inp-dca-bank').value || '808',
+    dcaDay: Math.min(31, Math.max(1, Number(document.getElementById('inp-dca-day').value) || 25)),
+  };
   const totalLiquidCash = jointCashBuckets.reduce((s, b) => s + Math.max(0, Number(b.amount) || 0), 0);
 
   const result = solveJointCashflowAndPromo(deposits, jointNeeds, jointPromos, {
     planStartDate,
     cashBuckets: jointCashBuckets,
+    brokerage: jointBrokerage,
     reinvestRate: jointReinvestRate,
     rateRule: jointRateRule,
   });
@@ -913,45 +936,46 @@ function renderJointTab() {
 
   // 跨行匯入動作彙整
   const transfers = best.transfers || [];
-  if (best.promoEntries.length === 0) {
+  const dcaList = best.dcaTransfers || [];
+  if (best.promoEntries.length === 0 && dcaList.length === 0) {
     transferBanner.classList.add('hidden');
-  } else if (transfers.length === 0) {
+  } else if (transfers.length === 0 && dcaList.every((d) => d.isIntraBank)) {
     transferBanner.className = 'alert-banner success';
     transferBanner.classList.remove('hidden');
-    transferBanner.innerHTML = `<div><strong>🔀 跨行匯入檢核：</strong>優利方案皆使用承作銀行本行既有資金，<strong>無須執行跨行匯入</strong>！</div>`;
-  } else {
+    transferBanner.innerHTML = `<div><strong>🔀 轉帳免手續費檢核：</strong>優利方案與證券戶皆為本行資金運作，<strong>無須跨行匯入與手續費</strong>！</div>`;
+  } else if (transfers.length > 0) {
     transferBanner.className = 'alert-banner warning';
     transferBanner.classList.remove('hidden');
-    transferBanner.innerHTML = `<div><strong>🔀 跨行匯入動作建議（共 ${transfers.length} 筆）：</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${transfers
+    transferBanner.innerHTML = `<div><strong>🔀 跨行匯入優利動作建議（共 ${transfers.length} 筆）：</strong><ul style="margin: 6px 0 0 18px; padding: 0;">${transfers
       .map(
         (t) =>
-          `<li><span class="tabular-nums">${t.date}</span>：從 <strong>${escapeHTML(formatBankLabel(t.fromBankCode))}</strong> 匯入 <strong class="tabular-nums">${fmtTWD(t.amount)}</strong> 至 <strong>${escapeHTML(formatBankLabel(t.toBankCode))}</strong>（供「${escapeHTML(t.promoName)}」新資金承作）</li>`
+          `<li><span class="tabular-nums">${t.date}</span>：從 <strong>${escapeHTML(formatBankLabel(t.fromBankCode))}</strong> 匯入 <strong class="tabular-nums">${fmtTWD(t.amount)}</strong> 至 <strong>${escapeHTML(formatBankLabel(t.toBankCode))}</strong>（供「${escapeHTML(t.promoName)}」${t.isFree ? '・免手續費' : '・⚠️ 超次手續費 NT$ 15'}）</li>`
       )
       .join('')}</ul></div>`;
+  } else {
+    transferBanner.classList.add('hidden');
   }
 
   cardsEl.innerHTML = `
     <div class="rec-card best">
-      <div class="kpi-label">期末結算總資產（至 ${best.horizonDate}）</div>
+      <div class="kpi-label">期末總資產（銀行現金＋證券投入，至 ${best.horizonDate}）</div>
       <div class="tabular-nums" style="font-size: 1.2rem; font-weight: 700;">${fmtTWD(best.finalCashWealth)}</div>
       <div class="text-muted" style="font-size: 0.78rem;">
-        含優利利息 <strong class="text-success">${fmtTWD(best.totalPromoInterest)}</strong>・閒置利息 ${fmtTWD(best.idleReinvestInterest)}
+        銀行現金 ${fmtTWD(best.finalBankCash)}・已轉證券戶 <strong class="text-success">${fmtTWD(best.totalBrokerageInvested || 0)}</strong>
       </div>
     </div>
     <div class="rec-card">
-      <div class="kpi-label">提前解約筆數與放棄利息</div>
-      <div class="tabular-nums" style="font-size: 1.2rem; font-weight: 700;">${breakEntries.length} 筆</div>
+      <div class="kpi-label">提前解約與優利收益</div>
+      <div class="tabular-nums" style="font-size: 1.2rem; font-weight: 700;">解約 ${breakEntries.length} 筆 / 優利 ${best.promoEntries.length} 筆</div>
       <div class="text-muted" style="font-size: 0.78rem;">
-        解約放棄原定存利息：<strong class="text-error">-${fmtTWD(best.totalEarlyLoss)}</strong>
+        優利總息 <strong class="text-success">+${fmtTWD(best.totalPromoInterest)}</strong>・解約損失 <strong class="text-error">-${fmtTWD(best.totalEarlyLoss)}</strong>
       </div>
     </div>
     <div class="rec-card">
-      <div class="kpi-label">優利方案承作總額</div>
-      <div class="tabular-nums" style="font-size: 1.2rem; font-weight: 700;">${fmtTWD(
-        best.promoEntries.reduce((s, e) => s + e.amount, 0)
-      )}</div>
+      <div class="kpi-label">跨行轉帳與手續費統計</div>
+      <div class="tabular-nums" style="font-size: 1.2rem; font-weight: 700;">手續費 ${fmtTWD(best.totalTransferFees || 0)}</div>
       <div class="text-muted" style="font-size: 0.78rem;">
-        共承作 ${best.promoEntries.length} 筆・需跨行匯入 ${transfers.length} 筆
+        優利匯入 ${transfers.length} 筆・證券定期定額 ${dcaList.length} 筆（每月每行 1 次免費）
       </div>
     </div>
   `;
@@ -966,6 +990,7 @@ function renderJointTab() {
     if (t === 'early_break') return '<span class="badge badge-warning">提前解約</span>';
     if (t === 'maturity') return '<span class="badge badge-success">自然到期</span>';
     if (t === 'cash_need') return '<span class="badge badge-error">支付用款</span>';
+    if (t === 'dca_transfer') return '<span class="badge badge-primary">證券定期定額</span>';
     if (t === 'promo_invest') return '<span class="badge badge-primary">轉存優利</span>';
     if (t === 'promo_maturity') return '<span class="badge badge-success">優利到期</span>';
     return '<span class="badge">月配息</span>';
@@ -1015,14 +1040,29 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('inp-withdraw-date').value = today;
   document.getElementById('inp-promo-switch-date').value = today;
   document.getElementById('inp-promo-deadline').value = deadlineDefault;
+  document.getElementById('inp-dca-bank').innerHTML = bankSelectOptionsHTML('808');
   renderBankOptions('', '004');
 
   loadInitialState();
+  syncJointInputsFromState();
   updateSinglePreview();
   refreshAll();
   triggerBrowserNotifications();
 
   // Joint planner listeners (with auto-cache)
+  ['inp-dca-enabled', 'inp-dca-bank', 'inp-dca-day'].forEach((id) => {
+    document.getElementById(id).addEventListener('change', () => {
+      renderJointTab();
+      saveDeposits();
+    });
+    if (id === 'inp-dca-day') {
+      document.getElementById(id).addEventListener('input', () => {
+        renderJointTab();
+        saveDeposits();
+      });
+    }
+  });
+
   document.getElementById('btn-run-joint').addEventListener('click', () => {
     renderJointTab();
     saveDeposits();
@@ -1190,6 +1230,7 @@ document.addEventListener('DOMContentLoaded', () => {
     activePassphrase = null;
     deposits = [...SAMPLE_DEPOSITS];
     jointCashBuckets = DEFAULT_JOINT_CASH_BUCKETS.map((b) => ({ ...b }));
+    jointBrokerage = { ...DEFAULT_JOINT_BROKERAGE };
     jointNeeds = DEFAULT_JOINT_NEEDS.map((n) => ({ ...n }));
     jointPromos = DEFAULT_JOINT_PROMOS.map((p) => ({ ...p }));
     syncJointInputsFromState();
@@ -1202,6 +1243,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!activePassphrase) return;
     deposits = [];
     jointCashBuckets = [];
+    jointBrokerage = { ...DEFAULT_JOINT_BROKERAGE };
     jointNeeds = [];
     jointPromos = [];
     syncJointInputsFromState();
