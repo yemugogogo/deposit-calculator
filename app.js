@@ -978,6 +978,22 @@ function renderJointTab() {
     freeTransfersPerMonth: Math.max(1, Number(document.getElementById('inp-transit-free').value) || 10),
   };
 
+  const dcaBadge = document.getElementById('badge-dca-status');
+  const dcaFields = document.getElementById('dca-fields-wrap');
+  if (dcaBadge) {
+    dcaBadge.textContent = jointBrokerage.enabled ? '已啟用' : '未啟用（請勾選）';
+    dcaBadge.className = `badge ${jointBrokerage.enabled ? 'badge-success' : 'badge-warning'}`;
+  }
+  if (dcaFields) dcaFields.style.opacity = jointBrokerage.enabled ? '1' : '0.55';
+
+  const trBadge = document.getElementById('badge-transit-status');
+  const trFields = document.getElementById('transit-fields-wrap');
+  if (trBadge) {
+    trBadge.textContent = jointTransit.enabled ? '已啟用' : '未啟用（請勾選）';
+    trBadge.className = `badge ${jointTransit.enabled ? 'badge-success' : 'badge-warning'}`;
+  }
+  if (trFields) trFields.style.opacity = jointTransit.enabled ? '1' : '0.55';
+
   const totalLiquidCash = jointCashBuckets.reduce((s, b) => s + Math.max(0, Number(b.amount) || 0), 0);
 
   const result = solveJointCashflowAndPromo(deposits, jointNeeds, jointPromos, {
@@ -1181,14 +1197,22 @@ document.addEventListener('DOMContentLoaded', () => {
   refreshAll();
   triggerBrowserNotifications();
 
-  // Joint planner listeners (with auto-cache)
+  // Joint planner listeners (with auto-cache & auto-enable when editing bank/params)
   ['inp-dca-enabled', 'inp-dca-bank', 'inp-dca-day', 'inp-transit-enabled', 'inp-transit-bank', 'inp-transit-free'].forEach((id) => {
     document.getElementById(id).addEventListener('change', () => {
+      if (id === 'inp-dca-bank' || id === 'inp-dca-day') {
+        document.getElementById('inp-dca-enabled').checked = true;
+      }
+      if (id === 'inp-transit-bank' || id === 'inp-transit-free') {
+        document.getElementById('inp-transit-enabled').checked = true;
+      }
       renderJointTab();
       saveDeposits();
     });
     if (id === 'inp-dca-day' || id === 'inp-transit-free') {
       document.getElementById(id).addEventListener('input', () => {
+        if (id === 'inp-dca-day') document.getElementById('inp-dca-enabled').checked = true;
+        if (id === 'inp-transit-free') document.getElementById('inp-transit-enabled').checked = true;
         renderJointTab();
         saveDeposits();
       });
