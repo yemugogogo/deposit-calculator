@@ -289,6 +289,29 @@ function loadInitialState() {
   }
 }
 
+function setSidebarCollapsed(collapsed) {
+  const shell = document.getElementById('app-shell');
+  const icon = document.getElementById('sidebar-toggle-icon');
+  const btn = document.getElementById('btn-sidebar-toggle');
+  if (!shell) return;
+  shell.classList.toggle('sidebar-collapsed', Boolean(collapsed));
+  if (icon) icon.textContent = collapsed ? '▶' : '◀';
+  if (btn) btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  try {
+    localStorage.setItem(STORAGE_SIDEBAR_KEY, collapsed ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function setMobileSidebarOpen(open) {
+  const sidebar = document.getElementById('app-sidebar');
+  const backdrop = document.getElementById('sidebar-backdrop');
+  if (!sidebar || !backdrop) return;
+  sidebar.classList.toggle('mobile-open', Boolean(open));
+  backdrop.classList.toggle('hidden', !open);
+}
+
 function switchTab(tabName) {
   activeTab = tabName;
   document.querySelectorAll('.tab-btn').forEach((btn) => {
@@ -297,11 +320,13 @@ function switchTab(tabName) {
   document.querySelectorAll('.tab-panel').forEach((panel) => {
     panel.classList.toggle('hidden', panel.id !== `panel-${tabName}`);
   });
+  setMobileSidebarOpen(false);
   if (tabName === 'monthly') renderMonthlyTab();
   if (tabName === 'withdraw') renderWithdrawTab();
   if (tabName === 'reminders') renderRemindersTab();
   if (tabName === 'promo') renderPromoTab();
   if (tabName === 'joint') renderJointTab();
+  if (tabName === 'budget') renderBudgetTab();
 }
 
 function updateSinglePreview() {
