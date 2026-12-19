@@ -82,6 +82,7 @@ const DEFAULT_JOINT_PROMOS = [
     termMonths: 6,
     minAmount: 100000,
     maxAmount: 500000,
+    maxDeposits: 0,
   },
 ];
 
@@ -203,6 +204,7 @@ function applyLoadedState(parsed) {
           ...p,
           bankCode: p.bankCode || '823',
           requireNewFunds: p.requireNewFunds !== undefined ? Boolean(p.requireNewFunds) : true,
+          maxDeposits: Math.max(0, Math.floor(Number(p.maxDeposits) || 0)),
         }));
       }
     }
@@ -982,8 +984,9 @@ function renderJointPromos() {
           <label>截止日<input type="date" data-promo-idx="${idx}" data-field="deadline" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.deadline}" /></label>
           <label>年利率 (%)<input type="number" step="0.01" min="0.01" data-promo-idx="${idx}" data-field="rate" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.rate}" /></label>
           <label>存期 (月)<input type="number" min="1" max="60" data-promo-idx="${idx}" data-field="termMonths" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.termMonths}" /></label>
-          <label>最低門檻<input type="number" min="0" step="10000" data-promo-idx="${idx}" data-field="minAmount" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.minAmount}" /></label>
-          <label>最高上限 (0=不限)<input type="number" min="0" step="10000" data-promo-idx="${idx}" data-field="maxAmount" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.maxAmount}" /></label>
+          <label>單次起存門檻<input type="number" min="0" step="10000" data-promo-idx="${idx}" data-field="minAmount" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.minAmount}" /></label>
+          <label>總金額上限 (0=不限)<input type="number" min="0" step="10000" data-promo-idx="${idx}" data-field="maxAmount" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.maxAmount}" /></label>
+          <label style="grid-column: span 2;">存入次數上限 (0=不限，1=限存1次)<input type="number" min="0" step="1" data-promo-idx="${idx}" data-field="maxDeposits" class="form-control tabular-nums" style="padding: 4px 6px; font-size: 0.78rem;" value="${p.maxDeposits ?? 0}" /></label>
         </div>
       </div>
     `
@@ -1691,6 +1694,7 @@ document.addEventListener('DOMContentLoaded', () => {
       termMonths: 6,
       minAmount: 100000,
       maxAmount: 500000,
+      maxDeposits: 0,
     });
     renderJointTab();
     saveDeposits();
@@ -1716,7 +1720,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const idx = e.target.dataset.promoIdx;
     const field = e.target.dataset.field;
     if (idx === undefined || !field) return;
-    const isNum = ['rate', 'termMonths', 'minAmount', 'maxAmount'].includes(field);
+    const isNum = ['rate', 'termMonths', 'minAmount', 'maxAmount', 'maxDeposits'].includes(field);
     jointPromos[Number(idx)][field] =
       field === 'requireNewFunds' ? e.target.checked : isNum ? Number(e.target.value) : e.target.value;
     saveDeposits();

@@ -286,8 +286,10 @@ export function simulateJointSchedule(
       termMonths: Math.max(1, Math.floor(Number(p.termMonths) || 1)),
       minAmount: Math.max(0, Math.round(Number(p.minAmount) || 0)),
       maxAmount: Math.max(0, Math.round(Number(p.maxAmount) || 0)),
+      maxDeposits: Math.max(0, Math.floor(Number(p.maxDeposits) || 0)),
       startDate: p.startDate || planStartStr,
       investedSoFar: 0,
+      depositCount: 0,
     }))
     .sort((a, b) => (a.deadline < b.deadline ? -1 : a.deadline > b.deadline ? 1 : 0));
 
@@ -528,6 +530,8 @@ export function simulateJointSchedule(
   const getNewFundsTargetBanks = (curDateStr) => {
     const set = new Set();
     for (const p of sortedPromos) {
+      if (p.maxAmount > 0 && p.investedSoFar >= p.maxAmount) continue;
+      if (p.maxDeposits > 0 && p.depositCount >= p.maxDeposits) continue;
       if (p.requireNewFunds && p.bankCode && p.deadline >= curDateStr) {
         set.add(p.bankCode);
       }
@@ -1043,6 +1047,8 @@ export function simulateJointSchedule(
           if (ev.date < p.startDate || ev.date > p.deadline) return false;
           if (p.rate <= reinvestRate) return false;
           if (p.maxAmount > 0 && p.investedSoFar >= p.maxAmount) return false;
+          if (p.maxAmount > 0 && p.maxAmount - p.investedSoFar < p.minAmount) return false;
+          if (p.maxDeposits > 0 && p.depositCount >= p.maxDeposits) return false;
           return true;
         })
         .sort((a, b) => b.rate - a.rate || a.deadline.localeCompare(b.deadline));
@@ -1093,6 +1099,59 @@ export function simulateJointSchedule(
 
         const remainingCap = p.maxAmount > 0 ? Math.max(0, p.maxAmount - p.investedSoFar) : safeCash;
         const toInvest = Math.min(safeCash, eligibleSum, remainingCap);
+
+        // 若剩餘最後 1 次存入機會 (例如限存 1 次的活動)，且截止日前還有已知入帳能湊出更高金額並帶來更多淨利息，則等待該筆入帳後再一次存入
+        const remDepositSlots = p.maxDeposits > 0 ? p.maxDeposits - p.depositCount : Infinity;
+        if (
+          remDepositSlots === 1 &&
+          toInvest > 0 &&
+          toInvest >= p.minAmount &&
+          (p.maxAmount === 0 || toInvest < remainingCap) &&
+          ev.date < p.deadline
+        ) {
+          const promoGainRate = Math.pow(1 + p.rate / 100 / 12, p.termMonths) - 1;
+          const reinvestGainRate = Math.pow(1 + reinvestRate / 100 / 12, p.termMonths) - 1;
+          const spread = promoGainRate - reinvestGainRate;
+          let extraPool = 0;
+          let shouldWaitForLargerDeposit = false;
+          for (let j = i + 1; j < events.length; j++) {
+            const fEv = events[j];
+            if (fEv.date > p.deadline) break;
+            if (
+              fEv.type === 'inflow' ||
+              fEv.type === 'maturity' ||
+              fEv.type === 'early_break' ||
+              fEv.type === 'monthly_interest' ||
+              fEv.type === 'promo_maturity'
+            ) {
+              const fBank = fEv.bankCode || 'OTHER';
+              if (p.requireNewFunds && targetBank && fBank === targetBank) continue;
+              if (targetBank && fBank !== targetBank && getPromoArrivalDate(fBank, targetBank, fEv.date) > p.deadline) {
+                continue;
+              }
+              extraPool += fEv.amount || 0;
+              const fEndStr = getAddMonthsStr(fEv.date, p.termMonths);
+              const fSafeCash = calcSafeInvestable(fEv.date, fEndStr, curPoolSum + extraPool, j);
+              const fCap = p.maxAmount > 0 ? Math.max(0, p.maxAmount - p.investedSoFar) : fSafeCash;
+              const futureToInvest = Math.min(fSafeCash, eligibleSum + extraPool, fCap);
+              if (futureToInvest > toInvest && futureToInvest >= p.minAmount) {
+                const waitDays = Math.max(
+                  0,
+                  Math.round((parseDateUTC(fEv.date) - parseDateUTC(ev.date)) / 86400000)
+                );
+                const waitCost = toInvest * ((p.rate - reinvestRate) / 100) * (waitDays / 365);
+                const extraGain = (futureToInvest - toInvest) * spread;
+                if (extraGain > waitCost) {
+                  shouldWaitForLargerDeposit = true;
+                  break;
+                }
+              }
+            } else if (fEv.type === 'cash_need') {
+              extraPool -= fEv.amount || 0;
+            }
+          }
+          if (shouldWaitForLargerDeposit) continue;
+        }
 
         if (toInvest > 0 && toInvest >= p.minAmount) {
           let remToTake = toInvest;
@@ -1255,6 +1314,7 @@ export function simulateJointSchedule(
               : promoEndStr;
           const pInt = Math.round(toInvest * (Math.pow(1 + p.rate / 100 / 12, p.termMonths) - 1));
           p.investedSoFar += toInvest;
+          p.depositCount += 1;
           totalPromoInterest += pInt;
 
           const entry = {
@@ -1270,6 +1330,8 @@ export function simulateJointSchedule(
             maturityDate: actualPromoEndStr,
             transfers: stepTransfers,
             ownBankUsed,
+            depositOrder: p.depositCount,
+            maxDeposits: p.maxDeposits,
           };
           promoEntries.push(entry);
 
@@ -1289,10 +1351,11 @@ export function simulateJointSchedule(
               ? '使用本行既有資金，無須匯入'
               : '';
 
+          const countTag = p.maxDeposits > 0 ? `（第 ${p.depositCount}/${p.maxDeposits} 次）` : '';
           timeline.push({
             date: ev.date,
             type: 'promo_invest',
-            title: `轉存優利方案「${p.name}」(${p.rate}% / ${p.termMonths}M)`,
+            title: `轉存優利方案「${p.name}」(${p.rate}% / ${p.termMonths}M)${countTag}`,
             delta: -toInvest,
             cashAfter: getTotalCash(),
             transfers: stepTransfers,

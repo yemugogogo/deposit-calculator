@@ -1170,3 +1170,57 @@ test('固定收支試算：實拿薪資 + 額外收入 - 固定支出 = 單月�
   assert.equal(deficit.totalIncome, 30000);
   assert.equal(deficit.disposableBalance, -5000);
 });
+
+test('優利聯合排程：單次起存門檻與存入次數限制（限存 1 次時自動等待已知到期資金湊足大額一次存入）', () => {
+  // 情境 A：12/18 有活存 100,000，12/25 另有 400,000 到期，優利方案限存 1 次（maxDeposits: 1）、單次起存 100,000、上限 500,000
+  const deposits = [
+    {
+      id: 'd_mat',
+      bankCode: '004',
+      name: '台銀 40 萬定存',
+      principal: 400000,
+      annualRate: 1.7,
+      termMonths: 6,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-06-25', // 2026-12-25 到期
+    },
+  ];
+  const promos = [
+    {
+      id: 'p_once',
+      name: '限存一次優利 3.0%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-18',
+      deadline: '2027-01-10',
+      rate: 3.0,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 500000,
+      maxDeposits: 1,
+    },
+  ];
+
+  const res = solveJointCashflowAndPromo(deposits, [], promos, {
+    planStartDate: '2026-12-18',
+    cashBuckets: [{ id: 'c1', bankCode: '004', amount: 100000 }],
+    designatedPairs: { '004|823': true },
+    reinvestRate: 1.6,
+    preferZeroFee: true,
+  });
+
+  assert.equal(res.best.feasible, true);
+  assert.equal(res.best.promoEntries.length, 1);
+  assert.equal(res.best.promoEntries[0].date, '2026-12-25');
+  assert.ok(res.best.promoEntries[0].amount >= 500000);
+
+  // 情境 B：單次起存門檻 100,000，若活存僅 60,000 且無其他資金，不可存入
+  const tooSmall = solveJointCashflowAndPromo([], [], promos, {
+    planStartDate: '2026-12-18',
+    cashBuckets: [{ id: 'c1', bankCode: '004', amount: 60000 }],
+    designatedPairs: { '004|823': true },
+    reinvestRate: 1.6,
+  });
+  assert.equal(tooSmall.best.promoEntries.length, 0);
+});
+
