@@ -879,3 +879,55 @@ export function evaluatePromoDepositOpportunity(deposits, promoConfig) {
     recommendationMode, // 'natural_only' | 'partial_break' | 'hold_all'
   };
 }
+
+/**
+ * 計算單月固定收支與剩餘可支配餘額
+ * @param {object} params
+ * @param {number} params.fixedSalary 固定每月實拿薪資
+ * @param {Array<{id?: string, name?: string, amount: number}>} params.extraIncomes 額外收入款項清單
+ * @param {Array<{id?: string, name?: string, amount: number}>} params.fixedExpenses 固定支出項目清單
+ */
+export function calculateMonthlyBudget({
+  fixedSalary = 0,
+  extraIncomes = [],
+  fixedExpenses = [],
+} = {}) {
+  const sanitizeAmount = (val) => {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num < 0) return 0;
+    return Math.round(num);
+  };
+
+  const salary = sanitizeAmount(fixedSalary);
+  const normalizedExtraIncomes = (Array.isArray(extraIncomes) ? extraIncomes : []).map((item, idx) => ({
+    id: item?.id || `inc_${idx}`,
+    name: String(item?.name || '').trim() || `額外收入 #${idx + 1}`,
+    amount: sanitizeAmount(item?.amount),
+  }));
+  const normalizedFixedExpenses = (Array.isArray(fixedExpenses) ? fixedExpenses : []).map((item, idx) => ({
+    id: item?.id || `exp_${idx}`,
+    name: String(item?.name || '').trim() || `固定支出 #${idx + 1}`,
+    amount: sanitizeAmount(item?.amount),
+  }));
+
+  const extraIncomeTotal = normalizedExtraIncomes.reduce((sum, item) => sum + item.amount, 0);
+  const totalIncome = salary + extraIncomeTotal;
+  const totalExpense = normalizedFixedExpenses.reduce((sum, item) => sum + item.amount, 0);
+  const disposableBalance = totalIncome - totalExpense;
+  const savingsRate = totalIncome > 0 ? Math.round((disposableBalance / totalIncome) * 1000) / 10 : 0;
+  const expenseRatio = totalIncome > 0 ? Math.round((totalExpense / totalIncome) * 1000) / 10 : 0;
+
+  return {
+    fixedSalary: salary,
+    extraIncomes: normalizedExtraIncomes,
+    fixedExpenses: normalizedFixedExpenses,
+    extraIncomeTotal,
+    totalIncome,
+    totalExpense,
+    disposableBalance,
+    annualDisposable: disposableBalance * 12,
+    savingsRate,
+    expenseRatio,
+  };
+}
+

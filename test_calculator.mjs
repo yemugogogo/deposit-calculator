@@ -8,6 +8,7 @@ import {
   findOptimalWithdrawals,
   resolveDepositDates,
   evaluatePromoDepositOpportunity,
+  calculateMonthlyBudget,
 } from './calculator.js';
 import {
   encryptVaultData,
@@ -1136,10 +1137,36 @@ test('利息全程經轉運銀行路由：即使領息日在扣款日之後（�
   assert.equal(sweep1228.toBankCode, '822');
 });
 
+test('固定收支試算：實拿薪資 + 額外收入 - 固定支出 = 單月剩餘可支配餘額', () => {
+  const res = calculateMonthlyBudget({
+    fixedSalary: 62000,
+    extraIncomes: [
+      { id: 'i1', name: '股息津貼', amount: 3500 },
+      { id: 'i2', name: '接案收入', amount: 8500 },
+    ],
+    fixedExpenses: [
+      { id: 'e1', name: '房貸', amount: 18000 },
+      { id: 'e2', name: '水電網路', amount: 2500 },
+      { id: 'e3', name: '餐飲交通', amount: 13500 },
+    ],
+  });
 
+  assert.equal(res.fixedSalary, 62000);
+  assert.equal(res.extraIncomeTotal, 12000);
+  assert.equal(res.totalIncome, 74000);
+  assert.equal(res.totalExpense, 34000);
+  assert.equal(res.disposableBalance, 40000);
+  assert.equal(res.annualDisposable, 480000);
+  assert.equal(res.savingsRate, 54.1);
+  assert.equal(res.expenseRatio, 45.9);
 
-
-
-
-
-
+  // 負數或無效金額應安全歸零，且超支時可支配餘額為負數
+  const deficit = calculateMonthlyBudget({
+    fixedSalary: -1000,
+    extraIncomes: [{ name: '獎金', amount: 30000 }],
+    fixedExpenses: [{ name: '房租', amount: 35000 }],
+  });
+  assert.equal(deficit.fixedSalary, 0);
+  assert.equal(deficit.totalIncome, 30000);
+  assert.equal(deficit.disposableBalance, -5000);
+});

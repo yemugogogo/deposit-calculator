@@ -6,6 +6,7 @@ import {
   findOptimalWithdrawals,
   resolveDepositDates,
   evaluatePromoDepositOpportunity,
+  calculateMonthlyBudget,
 } from './calculator.js';
 import {
   encryptVaultData,
@@ -30,6 +31,7 @@ import {
 const STORAGE_PLAIN_KEY = 'twd_fixed_deposits_v1';
 const STORAGE_VAULT_KEY = 'twd_fixed_deposits_vault_v1';
 const STORAGE_ALERT_DAYS_KEY = 'twd_alert_days_v1';
+const STORAGE_SIDEBAR_KEY = 'twd_sidebar_collapsed_v1';
 
 const TYPE_LABELS = {
   compound_maturity: '整存整付',
@@ -90,6 +92,18 @@ const DEFAULT_JOINT_CASH_BUCKETS = [
 const DEFAULT_JOINT_BROKERAGE = { enabled: false, bankCode: '808', dcaDay: 25 };
 const DEFAULT_JOINT_TRANSIT = { enabled: false, bankCode: '812', freeTransfersPerMonth: 10 };
 
+const DEFAULT_BUDGET_CONFIG = {
+  fixedSalary: 60000,
+  extraIncomes: [
+    { id: 'inc_1', name: '接案 / 獎金 / 股息津貼', amount: 5000 },
+  ],
+  fixedExpenses: [
+    { id: 'exp_1', name: '房租 / 房貸', amount: 15000 },
+    { id: 'exp_2', name: '水電瓦斯網路電信', amount: 2500 },
+    { id: 'exp_3', name: '日常餐飲交通', amount: 12000 },
+  ],
+};
+
 let jointCashBuckets = DEFAULT_JOINT_CASH_BUCKETS.map((b) => ({ ...b }));
 let jointBrokerage = { ...DEFAULT_JOINT_BROKERAGE };
 let jointTransit = { ...DEFAULT_JOINT_TRANSIT };
@@ -99,6 +113,11 @@ let jointRateRule = 'board_80';
 let jointPreferZeroFee = true;
 let jointNeeds = DEFAULT_JOINT_NEEDS.map((n) => ({ ...n }));
 let jointPromos = DEFAULT_JOINT_PROMOS.map((p) => ({ ...p }));
+let budgetConfig = {
+  fixedSalary: DEFAULT_BUDGET_CONFIG.fixedSalary,
+  extraIncomes: DEFAULT_BUDGET_CONFIG.extraIncomes.map((x) => ({ ...x })),
+  fixedExpenses: DEFAULT_BUDGET_CONFIG.fixedExpenses.map((x) => ({ ...x })),
+};
 
 function syncJointInputsFromState() {
   const reinvEl = document.getElementById('inp-joint-reinvest');
@@ -110,6 +129,7 @@ function syncJointInputsFromState() {
   const trEnEl = document.getElementById('inp-transit-enabled');
   const trBankEl = document.getElementById('inp-transit-bank');
   const trFreeEl = document.getElementById('inp-transit-free');
+  const salaryEl = document.getElementById('inp-budget-salary');
   if (reinvEl) reinvEl.value = String(jointReinvestRate);
   if (ruleEl) ruleEl.value = jointRateRule;
   if (zeroFeeEl) zeroFeeEl.checked = Boolean(jointPreferZeroFee);
@@ -119,11 +139,12 @@ function syncJointInputsFromState() {
   if (trEnEl) trEnEl.checked = Boolean(jointTransit.enabled);
   if (trBankEl && jointTransit.bankCode) trBankEl.value = jointTransit.bankCode;
   if (trFreeEl) trFreeEl.value = String(jointTransit.freeTransfersPerMonth || 10);
+  if (salaryEl) salaryEl.value = String(budgetConfig.fixedSalary ?? 0);
 }
 
 function buildStatePayload() {
   return {
-    version: 6,
+    version: 7,
     deposits,
     jointConfig: {
       cashBuckets: jointCashBuckets,
@@ -136,6 +157,7 @@ function buildStatePayload() {
       needs: jointNeeds,
       promos: jointPromos,
     },
+    budgetConfig,
   };
 }
 
@@ -183,8 +205,28 @@ function applyLoadedState(parsed) {
           requireNewFunds: p.requireNewFunds !== undefined ? Boolean(p.requireNewFunds) : true,
         }));
       }
-      syncJointInputsFromState();
     }
+    if (parsed.budgetConfig && typeof parsed.budgetConfig === 'object') {
+      const bc = parsed.budgetConfig;
+      budgetConfig = {
+        fixedSalary: Math.max(0, Number(bc.fixedSalary) || 0),
+        extraIncomes: Array.isArray(bc.extraIncomes)
+          ? bc.extraIncomes.map((x, idx) => ({
+              id: x.id || `inc_${idx}`,
+              name: String(x.name || ''),
+              amount: Math.max(0, Number(x.amount) || 0),
+            }))
+          : [],
+        fixedExpenses: Array.isArray(bc.fixedExpenses)
+          ? bc.fixedExpenses.map((x, idx) => ({
+              id: x.id || `exp_${idx}`,
+              name: String(x.name || ''),
+              amount: Math.max(0, Number(x.amount) || 0),
+            }))
+          : [],
+      };
+    }
+    syncJointInputsFromState();
     return true;
   }
   return false;
@@ -1339,6 +1381,124 @@ function applyJointResult(result, totalLiquidCash) {
     .join('');
 }
 
+function updateBudgetSummaryOnly() {
+  const res = calculateMonthlyBudget(budgetConfig);
+  const totalIncEl = document.getElementById('budget-total-income');
+  const totalExpEl = document.getElementById('budget-total-expense');
+  const dispEl = document.getElementById('budget-disposable');
+  const annualEl = document.getElementById('budget-annual-info');
+  const extraSubEl = document.getElementById('budget-extra-income-subtotal');
+  const expSubEl = document.getElementById('budget-fixed-expense-subtotal');
+  const statusBadge = document.getElementById('budget-status-badge');
+  const ratioLabel = document.getElementById('budget-ratio-label');
+  const expBar = document.getElementById('budget-expense-bar');
+  const dispBar = document.getElementById('budget-disposable-bar');
+  const hintEl = document.getElementById('budget-deposit-hint');
+
+  if (totalIncEl) totalIncEl.textContent = fmtTWD(res.totalIncome);
+  if (totalExpEl) totalExpEl.textContent = fmtTWD(res.totalExpense);
+  if (extraSubEl) extraSubEl.textContent = fmtTWD(res.extraIncomeTotal);
+  if (expSubEl) expSubEl.textContent = fmtTWD(res.totalExpense);
+
+  if (dispEl) {
+    dispEl.textContent = fmtTWD(res.disposableBalance);
+    dispEl.className = `kpi-value tabular-nums ${res.disposableBalance >= 0 ? 'text-success' : 'text-error'}`;
+  }
+  if (annualEl) {
+    annualEl.textContent = `${res.savingsRate}% / ${fmtTWD(res.annualDisposable)}`;
+  }
+  if (statusBadge) {
+    if (res.disposableBalance > 0) {
+      statusBadge.className = 'badge badge-success';
+      statusBadge.textContent = '收支有餘裕';
+    } else if (res.disposableBalance === 0) {
+      statusBadge.className = 'badge badge-primary';
+      statusBadge.textContent = '收支平衡';
+    } else {
+      statusBadge.className = 'badge badge-error';
+      statusBadge.textContent = '⚠️ 固定支出大於收入';
+    }
+  }
+
+  const clampedExpPct = res.totalIncome > 0 ? Math.min(100, Math.max(0, res.expenseRatio)) : 0;
+  const clampedDispPct = res.totalIncome > 0 && res.disposableBalance > 0 ? Math.max(0, 100 - clampedExpPct) : 0;
+  if (expBar) expBar.style.width = `${clampedExpPct}%`;
+  if (dispBar) dispBar.style.width = `${clampedDispPct}%`;
+  if (ratioLabel) {
+    ratioLabel.textContent = `固定支出佔比 ${res.expenseRatio}%・可支配餘額佔比 ${Math.max(0, res.savingsRate)}%`;
+  }
+  if (hintEl) {
+    if (res.disposableBalance > 0) {
+      hintEl.innerHTML = `💡 若將每月剩餘可支配餘額 <strong class="text-success">${fmtTWD(
+        res.disposableBalance
+      )}</strong> 投入零存整付或定期儲蓄，一年可累積 <strong class="text-success">${fmtTWD(
+        res.annualDisposable
+      )}</strong> 本金。`;
+    } else if (res.disposableBalance < 0) {
+      hintEl.innerHTML = `<span class="text-error">⚠️ 本月固定支出超出收入 ${fmtTWD(
+        Math.abs(res.disposableBalance)
+      )}，建議檢視固定支出項目或補入額外收入來源。</span>`;
+    } else {
+      hintEl.textContent = '目前單月收支剛好打平，尚無額外可支配餘額。';
+    }
+  }
+}
+
+function renderBudgetItemRows() {
+  const incWrap = document.getElementById('budget-extra-incomes-list');
+  if (incWrap) {
+    if (budgetConfig.extraIncomes.length === 0) {
+      incWrap.innerHTML = '<div class="text-muted" style="font-size: 0.78rem;">尚無額外收入款項，可點擊右上方「+ 新增額外收入」。</div>';
+    } else {
+      incWrap.innerHTML = budgetConfig.extraIncomes
+        .map(
+          (item, idx) => `
+          <div style="display: grid; grid-template-columns: 1fr 120px auto; gap: 6px; align-items: center;">
+            <input type="text" data-budget-kind="income" data-idx="${idx}" data-field="name" class="form-control" style="padding: 5px 8px; font-size: 0.82rem;" placeholder="收入項目名稱" value="${escapeHTML(
+              item.name || ''
+            )}" />
+            <input type="number" min="0" step="500" data-budget-kind="income" data-idx="${idx}" data-field="amount" class="form-control tabular-nums" style="padding: 5px 8px; font-size: 0.82rem;" placeholder="金額" value="${
+              item.amount
+            }" />
+            <button type="button" data-del-budget-kind="income" data-idx="${idx}" class="btn btn-sm btn-danger" title="移除">✕</button>
+          </div>`
+        )
+        .join('');
+    }
+  }
+
+  const expWrap = document.getElementById('budget-fixed-expenses-list');
+  if (expWrap) {
+    if (budgetConfig.fixedExpenses.length === 0) {
+      expWrap.innerHTML = '<div class="text-muted" style="font-size: 0.78rem;">尚無固定支出項目，可點擊右上方「+ 新增固定支出」。</div>';
+    } else {
+      expWrap.innerHTML = budgetConfig.fixedExpenses
+        .map(
+          (item, idx) => `
+          <div style="display: grid; grid-template-columns: 1fr 120px auto; gap: 6px; align-items: center;">
+            <input type="text" data-budget-kind="expense" data-idx="${idx}" data-field="name" class="form-control" style="padding: 5px 8px; font-size: 0.82rem;" placeholder="支出項目名稱" value="${escapeHTML(
+              item.name || ''
+            )}" />
+            <input type="number" min="0" step="500" data-budget-kind="expense" data-idx="${idx}" data-field="amount" class="form-control tabular-nums" style="padding: 5px 8px; font-size: 0.82rem;" placeholder="金額" value="${
+              item.amount
+            }" />
+            <button type="button" data-del-budget-kind="expense" data-idx="${idx}" class="btn btn-sm btn-danger" title="移除">✕</button>
+          </div>`
+        )
+        .join('');
+    }
+  }
+}
+
+function renderBudgetTab() {
+  const salaryEl = document.getElementById('inp-budget-salary');
+  if (salaryEl && document.activeElement !== salaryEl) {
+    salaryEl.value = String(budgetConfig.fixedSalary ?? 0);
+  }
+  renderBudgetItemRows();
+  updateBudgetSummaryOnly();
+}
+
 function refreshAll() {
   renderKPIs();
   renderMaturityBanner();
@@ -1349,6 +1509,7 @@ function refreshAll() {
   if (activeTab === 'reminders') renderRemindersTab();
   if (activeTab === 'promo') renderPromoTab();
   if (activeTab === 'joint') renderJointTab();
+  if (activeTab === 'budget') renderBudgetTab();
 }
 
 // Bootstrap
@@ -1629,9 +1790,82 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshAll();
   });
 
-  // Tabs
+  // Tabs & Collapsible Sidebar
+  try {
+    if (localStorage.getItem(STORAGE_SIDEBAR_KEY) === '1') {
+      setSidebarCollapsed(true);
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  document.getElementById('btn-sidebar-toggle')?.addEventListener('click', () => {
+    const shell = document.getElementById('app-shell');
+    setSidebarCollapsed(!shell?.classList.contains('sidebar-collapsed'));
+  });
+
+  document.getElementById('btn-mobile-menu')?.addEventListener('click', () => {
+    const sidebar = document.getElementById('app-sidebar');
+    setMobileSidebarOpen(!sidebar?.classList.contains('mobile-open'));
+  });
+
+  document.getElementById('sidebar-backdrop')?.addEventListener('click', () => {
+    setMobileSidebarOpen(false);
+  });
+
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  // Tab 7: Fixed Income & Expense Budget
+  document.getElementById('inp-budget-salary')?.addEventListener('input', (e) => {
+    budgetConfig.fixedSalary = Math.max(0, Number(e.target.value) || 0);
+    updateBudgetSummaryOnly();
+    scheduleSaveDeposits();
+  });
+
+  document.getElementById('btn-add-extra-income')?.addEventListener('click', () => {
+    budgetConfig.extraIncomes.push({
+      id: 'inc_' + Date.now().toString(36),
+      name: '額外收入',
+      amount: 0,
+    });
+    renderBudgetTab();
+    scheduleSaveDeposits();
+  });
+
+  document.getElementById('btn-add-fixed-expense')?.addEventListener('click', () => {
+    budgetConfig.fixedExpenses.push({
+      id: 'exp_' + Date.now().toString(36),
+      name: '固定支出',
+      amount: 0,
+    });
+    renderBudgetTab();
+    scheduleSaveDeposits();
+  });
+
+  document.getElementById('panel-budget')?.addEventListener('input', (e) => {
+    const kind = e.target.dataset.budgetKind;
+    const idx = Number(e.target.dataset.idx);
+    const field = e.target.dataset.field;
+    if (!kind || !Number.isInteger(idx) || !field) return;
+    const list = kind === 'income' ? budgetConfig.extraIncomes : budgetConfig.fixedExpenses;
+    if (!list[idx]) return;
+    list[idx][field] = field === 'amount' ? Math.max(0, Number(e.target.value) || 0) : e.target.value;
+    updateBudgetSummaryOnly();
+    scheduleSaveDeposits();
+  });
+
+  document.getElementById('panel-budget')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-del-budget-kind]');
+    if (!btn) return;
+    const kind = btn.dataset.delBudgetKind;
+    const idx = Number(btn.dataset.idx);
+    if (!Number.isInteger(idx)) return;
+    if (kind === 'income') budgetConfig.extraIncomes.splice(idx, 1);
+    if (kind === 'expense') budgetConfig.fixedExpenses.splice(idx, 1);
+    renderBudgetTab();
+    scheduleSaveDeposits();
   });
 
   // Date Mode toggle

@@ -35,65 +35,101 @@
     </div>
   </div>
 
-  <div class="container">
-    <!-- Header -->
-    <header class="app-header">
-      <div>
-        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-          <h1 class="app-title">台幣定存利率與解約最適配試算</h1>
-          <span class="privacy-pill" title="純前端運算，無後端伺服器，無任何資料外傳">
-            🔒 零知識隱私保護
-          </span>
+  <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+  <div id="app-shell" class="app-shell">
+    <!-- Collapsible Sidebar -->
+    <aside id="app-sidebar" class="sidebar" aria-label="功能導覽側邊欄">
+      <div class="sidebar-header">
+        <span class="sidebar-brand">
+          <span class="sidebar-brand-icon">🏦</span>
+          <span class="sidebar-brand-text">功能導覽</span>
+        </span>
+        <button id="btn-sidebar-toggle" type="button" class="sidebar-toggle-btn" title="收縮 / 展開側邊欄" aria-label="收縮或展開側邊欄" aria-expanded="true">
+          <span id="sidebar-toggle-icon">◀</span>
+        </button>
+      </div>
+      <nav class="sidebar-nav" role="tablist" aria-orientation="vertical">
+        <button data-tab="manage" class="tab-btn active" role="tab" title="1. 定存清單與新增">
+          <span class="tab-icon" aria-hidden="true">📋</span>
+          <span class="tab-label">1. 定存清單與新增</span>
+        </button>
+        <button data-tab="monthly" class="tab-btn" role="tab" title="2. 某月利息查詢">
+          <span class="tab-icon" aria-hidden="true">📅</span>
+          <span class="tab-label">2. 某月利息查詢</span>
+        </button>
+        <button data-tab="withdraw" class="tab-btn" role="tab" title="3. 解定存最適配試算">
+          <span class="tab-icon" aria-hidden="true">✂️</span>
+          <span class="tab-label">3. 解定存最適配試算</span>
+        </button>
+        <button data-tab="reminders" class="tab-btn" role="tab" title="4. 到期提醒與隱私同步">
+          <span class="tab-icon" aria-hidden="true">🔔</span>
+          <span class="tab-label">4. 到期提醒與隱私同步</span>
+        </button>
+        <button data-tab="promo" class="tab-btn" role="tab" title="5. 優利轉存划算試算">
+          <span class="tab-icon" aria-hidden="true">🚀</span>
+          <span class="tab-label">5. 優利轉存划算試算</span>
+        </button>
+        <button data-tab="joint" class="tab-btn" role="tab" title="6. 資金與優利聯合排程">
+          <span class="tab-icon" aria-hidden="true">🧭</span>
+          <span class="tab-label">6. 資金與優利聯合排程</span>
+        </button>
+        <button data-tab="budget" class="tab-btn" role="tab" title="7. 固定收支與可支配餘額">
+          <span class="tab-icon" aria-hidden="true">💰</span>
+          <span class="tab-label">7. 固定收支與可支配餘額</span>
+        </button>
+      </nav>
+    </aside>
+
+    <div class="container main-content">
+      <!-- Header -->
+      <header class="app-header">
+        <div>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+            <button id="btn-mobile-menu" type="button" class="btn mobile-menu-btn" aria-label="開啟功能側邊欄">☰ 選單</button>
+            <h1 class="app-title">台幣定存利率與解約最適配試算</h1>
+            <span class="privacy-pill" title="純前端運算，無後端伺服器，無任何資料外傳">
+              🔒 零知識隱私保護
+            </span>
+          </div>
+          <p class="app-subtitle">
+            支援整存整付、存本取息、零存整付・某月領息查詢・到期提醒・解定存損失最小化
+          </p>
         </div>
-        <p class="app-subtitle">
-          支援整存整付、存本取息、零存整付・某月領息查詢・到期提醒・解定存損失最小化
-        </p>
-      </div>
-      <div class="header-actions">
-        <button id="btn-lock-now" type="button" class="btn hidden">🔒 立即鎖定</button>
-        <button id="btn-load-sample" type="button" class="btn">載入範例定存</button>
-        <button id="btn-clear-all" type="button" class="btn btn-danger">清空全部</button>
-      </div>
-    </header>
+        <div class="header-actions">
+          <button id="btn-lock-now" type="button" class="btn hidden">🔒 立即鎖定</button>
+          <button id="btn-load-sample" type="button" class="btn">載入範例定存</button>
+          <button id="btn-clear-all" type="button" class="btn btn-danger">清空全部</button>
+        </div>
+      </header>
 
-    <!-- Maturity Alert Banner -->
-    <div id="maturity-banner" class="alert-banner warning hidden">
-      <div id="maturity-banner-text"></div>
-      <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-        <button id="btn-banner-goto-reminders" type="button" class="btn btn-sm">檢視到期提醒</button>
-        <button id="btn-banner-export-ics" type="button" class="btn btn-sm">匯出 .ics 行事曆</button>
+      <!-- Maturity Alert Banner -->
+      <div id="maturity-banner" class="alert-banner warning hidden">
+        <div id="maturity-banner-text"></div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button id="btn-banner-goto-reminders" type="button" class="btn btn-sm">檢視到期提醒</button>
+          <button id="btn-banner-export-ics" type="button" class="btn btn-sm">匯出 .ics 行事曆</button>
+        </div>
       </div>
-    </div>
 
-    <!-- KPIs -->
-    <section class="kpi-grid">
-      <div class="card">
-        <div class="kpi-label">有效定存筆數</div>
-        <div id="kpi-count" class="kpi-value tabular-nums">0 筆</div>
-      </div>
-      <div class="card">
-        <div class="kpi-label">總投入本金</div>
-        <div id="kpi-principal" class="kpi-value tabular-nums">NT$ 0</div>
-      </div>
-      <div class="card">
-        <div class="kpi-label">預估到期總利息</div>
-        <div id="kpi-total-interest" class="kpi-value tabular-nums text-success">NT$ 0</div>
-      </div>
-      <div class="card">
-        <div class="kpi-label">加權平均年利率</div>
-        <div id="kpi-avg-rate" class="kpi-value tabular-nums">0.00%</div>
-      </div>
-    </section>
-
-    <!-- Tabs -->
-    <nav class="tabs" role="tablist">
-      <button data-tab="manage" class="tab-btn active" role="tab">1. 定存清單與新增</button>
-      <button data-tab="monthly" class="tab-btn" role="tab">2. 某月利息查詢</button>
-      <button data-tab="withdraw" class="tab-btn" role="tab">3. 解定存最適配試算</button>
-      <button data-tab="reminders" class="tab-btn" role="tab">4. 到期提醒與隱私同步</button>
-      <button data-tab="promo" class="tab-btn" role="tab">5. 優利轉存划算試算</button>
-      <button data-tab="joint" class="tab-btn" role="tab">6. 資金與優利聯合排程</button>
-    </nav>
+      <!-- KPIs -->
+      <section class="kpi-grid">
+        <div class="card">
+          <div class="kpi-label">有效定存筆數</div>
+          <div id="kpi-count" class="kpi-value tabular-nums">0 筆</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">總投入本金</div>
+          <div id="kpi-principal" class="kpi-value tabular-nums">NT$ 0</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">預估到期總利息</div>
+          <div id="kpi-total-interest" class="kpi-value tabular-nums text-success">NT$ 0</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">加權平均年利率</div>
+          <div id="kpi-avg-rate" class="kpi-value tabular-nums">0.00%</div>
+        </div>
+      </section>
 
     <!-- TAB 1: Manage -->
     <section id="panel-manage" class="tab-panel manage-grid">
@@ -709,6 +745,86 @@
         </div>
       </div>
     </section>
+
+    <!-- TAB 7: Fixed Income & Expense Budget -->
+    <section id="panel-budget" class="tab-panel hidden">
+      <div class="card" style="margin-bottom: 16px;">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px;">
+          <div>
+            <h2 style="margin: 0; font-size: 1rem;">💰 單月固定收支與剩餘可支配餘額試算</h2>
+            <p class="text-muted" style="margin: 4px 0 0; font-size: 0.8rem;">
+              輸入固定每月實拿薪資、額外收入款項與固定支出項目，即時試算單月剩餘可支配餘額（資料自動儲存於本機快取 / 加密保險庫）。
+            </p>
+          </div>
+          <span id="budget-status-badge" class="badge badge-success" style="font-size: 0.78rem;">收支有餘裕</span>
+        </div>
+
+        <div class="kpi-grid" style="margin-bottom: 12px;">
+          <div class="card" style="background: var(--surface-alt);">
+            <div class="kpi-label">單月總收入</div>
+            <div id="budget-total-income" class="kpi-value tabular-nums">NT$ 0</div>
+          </div>
+          <div class="card" style="background: var(--surface-alt);">
+            <div class="kpi-label">單月固定總支出</div>
+            <div id="budget-total-expense" class="kpi-value tabular-nums text-warning">NT$ 0</div>
+          </div>
+          <div class="card" style="background: var(--surface-alt);">
+            <div class="kpi-label">單月剩餘可支配餘額</div>
+            <div id="budget-disposable" class="kpi-value tabular-nums text-success">NT$ 0</div>
+          </div>
+          <div class="card" style="background: var(--surface-alt);">
+            <div class="kpi-label">儲蓄率 / 預估年可支配</div>
+            <div id="budget-annual-info" class="kpi-value tabular-nums" style="font-size: 1.1rem;">0% / NT$ 0</div>
+          </div>
+        </div>
+
+        <div class="budget-progress-wrap">
+          <div style="display: flex; justify-content: space-between; font-size: 0.78rem; margin-bottom: 4px;">
+            <span id="budget-ratio-label" class="text-muted">固定支出佔比 0%・可支配餘額佔比 0%</span>
+          </div>
+          <div class="budget-progress-track">
+            <div id="budget-expense-bar" class="budget-expense-bar" style="width: 0%;"></div>
+            <div id="budget-disposable-bar" class="budget-disposable-bar" style="width: 0%;"></div>
+          </div>
+          <div id="budget-deposit-hint" class="text-muted" style="font-size: 0.78rem; margin-top: 8px;"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Income Column -->
+        <div class="card">
+          <h3 style="margin: 0 0 12px; font-size: 0.95rem;">📥 固定實拿薪資與額外收入</h3>
+          <div class="form-group">
+            <label for="inp-budget-salary" class="form-label">固定每月實拿薪資（NT$）</label>
+            <input id="inp-budget-salary" type="number" min="0" step="1000" class="form-control tabular-nums" value="60000" />
+          </div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center; margin: 14px 0 8px;">
+            <span class="form-label" style="margin: 0;">額外收入款項（獎金、接案、股息、津貼等）</span>
+            <button id="btn-add-extra-income" type="button" class="btn btn-sm">+ 新增額外收入</button>
+          </div>
+          <div id="budget-extra-incomes-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+          <div style="margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); display: flex; justify-content: space-between; font-size: 0.82rem;">
+            <span class="text-muted">額外收入小計</span>
+            <strong id="budget-extra-income-subtotal" class="tabular-nums text-success">NT$ 0</strong>
+          </div>
+        </div>
+
+        <!-- Expense Column -->
+        <div class="card">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+            <h3 style="margin: 0; font-size: 0.95rem;">📤 固定支出項目</h3>
+            <button id="btn-add-fixed-expense" type="button" class="btn btn-sm">+ 新增固定支出</button>
+          </div>
+          <div id="budget-fixed-expenses-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+          <div style="margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); display: flex; justify-content: space-between; font-size: 0.82rem;">
+            <span class="text-muted">固定支出小計</span>
+            <strong id="budget-fixed-expense-subtotal" class="tabular-nums text-warning">NT$ 0</strong>
+          </div>
+        </div>
+      </div>
+    </section>
+    </div>
   </div>
 
   <script type="module" src="./app.js"></script>
