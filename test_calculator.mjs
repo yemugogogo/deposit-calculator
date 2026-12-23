@@ -1248,7 +1248,7 @@ test('聯合排程驗證報告匯出：匿名模式完全隱藏真實銀行代�
       startDate: '2026-05-05',
     },
   ];
-  const needs = [{ id: 'n1', name: '年終繳稅', date: '2027-01-20', amount: 150000 }];
+  const needs = [{ id: 'n1', name: '年終繳稅', date: '2027-01-20', amount: 150006 }];
   const promos = [
     {
       id: 'p1',
@@ -1285,7 +1285,8 @@ test('聯合排程驗證報告匯出：匿名模式完全隱藏真實銀行代�
   for (const forbidden of ['004', '822', '823', '台銀', '臺灣銀行', '中信', '中國信託', '將來']) {
     assert.equal(anonMd.includes(forbidden), false, `匿名報告不應包含 ${forbidden}`);
   }
-  // 應包含匿名代稱與完整輸入輸出區塊
+  // 應包含匿名代稱與完整輸入輸出區塊，且千分位數字不可被誤替換
+  assert.ok(anonMd.includes('150,006'));
   assert.ok(anonMd.includes('銀行 A'));
   assert.ok(anonMd.includes('銀行 B'));
   assert.ok(anonMd.includes('銀行 C'));

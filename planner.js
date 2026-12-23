@@ -1809,7 +1809,7 @@ export function buildJointVerificationReport({
     if (!anonymous || !out) return out;
     for (const rule of maskRules) {
       const escaped = rule.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = rule.isCode ? new RegExp(`(?<!\\d)${escaped}(?!\\d)`, 'g') : new RegExp(escaped, 'gi');
+      const re = rule.isCode ? new RegExp(`(?<![\\d,])${escaped}(?![\\d,])`, 'g') : new RegExp(escaped, 'gi');
       if (re.test(out)) {
         const rep = rule.getAlias();
         out = out.replace(re, rep);
