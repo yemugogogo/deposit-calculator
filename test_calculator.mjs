@@ -1308,4 +1308,47 @@ test('聯合排程驗證報告匯出：匿名模式完全隱藏真實銀行代�
   assert.ok(fullMd.includes('823 將來銀行'));
 });
 
+test('高利預告等待：不因低利率方案提早開放（如 1.715%）而先鎖死資金，會保留給隔日／數日後開放的高利方案（如 2.5%）', () => {
+  const promos = [
+    {
+      id: 'p_low',
+      name: '一般利率 1.715%',
+      bankCode: '812',
+      requireNewFunds: true,
+      startDate: '2026-12-18',
+      deadline: '2028-06-30',
+      rate: 1.715,
+      termMonths: 12,
+      minAmount: 100000,
+      maxAmount: 500000,
+    },
+    {
+      id: 'p_high',
+      name: '隔日開跑優利 2.5%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-24',
+      deadline: '2027-02-26',
+      rate: 2.5,
+      termMonths: 13,
+      minAmount: 100000,
+      maxAmount: 3000000,
+    },
+  ];
+
+  const res = solveJointCashflowAndPromo([], [], promos, {
+    planStartDate: '2026-12-23',
+    cashBuckets: [{ id: 'c1', bankCode: '004', amount: 500000 }],
+    designatedPairs: { '004|812': true, '004|823': true },
+    reinvestRate: 0,
+    preferZeroFee: true,
+  });
+
+  assert.equal(res.best.feasible, true);
+  assert.ok(res.best.promoEntries.length >= 1);
+  assert.equal(res.best.promoEntries[0].promoName, '隔日開跑優利 2.5%');
+  assert.equal(res.best.promoEntries[0].date, '2026-12-24');
+  assert.equal(res.best.promoEntries[0].amount, 500000);
+});
+
 

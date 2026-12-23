@@ -1154,6 +1154,59 @@ export function simulateJointSchedule(
           if (shouldWaitForLargerDeposit) continue;
         }
 
+        // 若有即將開放的高利方案 (hp.startDate > ev.date 且 hp.rate > p.rate) 能承作此筆資金且總報酬更高，避免先被低利率方案鎖死
+        if (toInvest > 0 && toInvest >= p.minAmount) {
+          let shouldWaitForHigherPromo = false;
+          for (const hp of sortedPromos) {
+            if (hp === p) continue;
+            if (hp.startDate <= ev.date || hp.rate <= p.rate) continue;
+            if (hp.maxAmount > 0 && hp.investedSoFar >= hp.maxAmount) continue;
+            if (hp.maxAmount > 0 && hp.maxAmount - hp.investedSoFar < hp.minAmount) continue;
+            if (hp.maxDeposits > 0 && hp.depositCount >= hp.maxDeposits) continue;
+
+            const hpTarget = hp.bankCode || '';
+            const hpEndStr = getAddMonthsStr(hp.startDate, hp.termMonths);
+            const hpSafeCash = calcSafeInvestable(ev.date, hpEndStr, curPoolSum, i);
+            let hpEligibleSum = 0;
+            for (const k of eligibleKeys) {
+              if (hp.requireNewFunds && hpTarget && k === hpTarget) continue;
+              if (hpTarget && k !== hpTarget && getPromoArrivalDate(k, hpTarget, hp.startDate) > hp.deadline) {
+                continue;
+              }
+              hpEligibleSum += getPromoAvail(k);
+            }
+            const hpRemCap = hp.maxAmount > 0 ? Math.max(0, hp.maxAmount - hp.investedSoFar) : hpSafeCash;
+            const hpToInvest = Math.min(hpSafeCash, hpEligibleSum, hpRemCap);
+            if (hpToInvest > 0 && hpToInvest >= hp.minAmount) {
+              const maxTerm = Math.max(p.termMonths, hp.termMonths);
+              const waitDays = Math.max(
+                0,
+                Math.round((parseDateUTC(hp.startDate) - parseDateUTC(ev.date)) / 86400000)
+              );
+              const pReturn =
+                hpToInvest *
+                (Math.pow(1 + p.rate / 100 / 12, p.termMonths) -
+                  1 +
+                  (maxTerm > p.termMonths
+                    ? Math.pow(1 + reinvestRate / 100 / 12, maxTerm - p.termMonths) - 1
+                    : 0));
+              const hpReturn =
+                hpToInvest * (reinvestRate / 100) * (waitDays / 365) +
+                hpToInvest *
+                  (Math.pow(1 + hp.rate / 100 / 12, hp.termMonths) -
+                    1 +
+                    (maxTerm > hp.termMonths
+                      ? Math.pow(1 + reinvestRate / 100 / 12, maxTerm - hp.termMonths) - 1
+                      : 0));
+              if (hpReturn > pReturn) {
+                shouldWaitForHigherPromo = true;
+                break;
+              }
+            }
+          }
+          if (shouldWaitForHigherPromo) continue;
+        }
+
         if (toInvest > 0 && toInvest >= p.minAmount) {
           let remToTake = toInvest;
           const stepTransfers = [];
