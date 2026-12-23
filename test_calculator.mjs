@@ -29,6 +29,7 @@ import {
   solveJointCashflowAndPromo,
   addBusinessDaysTW,
   getRequiredTransferPairs,
+  buildJointVerificationReport,
 } from './planner.js';
 
 test('整存整付：月複利與到期領息計算正確', () => {
@@ -1223,4 +1224,87 @@ test('優利聯合排程：單次起存門檻與存入次數限制（限存 1 �
   });
   assert.equal(tooSmall.best.promoEntries.length, 0);
 });
+
+test('聯合排程驗證報告匯出：匿名模式完全隱藏真實銀行代碼與名稱，並保留完整輸入參數與計算結果', () => {
+  const deposits = [
+    {
+      id: 'd_台銀',
+      bankCode: '004',
+      name: '台銀 1年期定存',
+      principal: 300000,
+      annualRate: 1.7,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.COMPOUND_MATURITY,
+      startDate: '2026-01-15',
+    },
+    {
+      id: 'd_中信',
+      bankCode: '822',
+      name: '中信 月領息',
+      principal: 400000,
+      annualRate: 1.65,
+      termMonths: 12,
+      type: DEPOSIT_TYPES.MONTHLY_INTEREST,
+      startDate: '2026-05-05',
+    },
+  ];
+  const needs = [{ id: 'n1', name: '年終繳稅', date: '2027-01-20', amount: 150000 }];
+  const promos = [
+    {
+      id: 'p1',
+      name: '將來新春優利 2.8%',
+      bankCode: '823',
+      requireNewFunds: true,
+      startDate: '2026-12-18',
+      deadline: '2027-01-10',
+      rate: 2.8,
+      termMonths: 6,
+      minAmount: 100000,
+      maxAmount: 500000,
+      maxDeposits: 1,
+    },
+  ];
+  const options = {
+    planStartDate: '2026-12-18',
+    cashBuckets: [{ id: 'c1', bankCode: '004', amount: 120000 }],
+    designatedPairs: { '004|823': true },
+    reinvestRate: 1.6,
+    rateRule: 'board_80',
+    preferZeroFee: true,
+  };
+
+  const anonMd = buildJointVerificationReport({
+    deposits,
+    cashNeeds: needs,
+    promoPlans: promos,
+    options,
+    anonymous: true,
+  });
+
+  // 匿名模式不可出現任何真實銀行代碼或名稱
+  for (const forbidden of ['004', '822', '823', '台銀', '臺灣銀行', '中信', '中國信託', '將來']) {
+    assert.equal(anonMd.includes(forbidden), false, `匿名報告不應包含 ${forbidden}`);
+  }
+  // 應包含匿名代稱與完整輸入輸出區塊
+  assert.ok(anonMd.includes('銀行 A'));
+  assert.ok(anonMd.includes('銀行 B'));
+  assert.ok(anonMd.includes('銀行 C'));
+  assert.ok(anonMd.includes('一、使用者原始輸入資料'));
+  assert.ok(anonMd.includes('二、演算法計算規則摘要'));
+  assert.ok(anonMd.includes('三、排程計算結果'));
+  assert.ok(anonMd.includes('年終繳稅'));
+  assert.ok(anonMd.includes('1 次'));
+
+  // 完整模式應保留真實銀行名稱
+  const fullMd = buildJointVerificationReport({
+    deposits,
+    cashNeeds: needs,
+    promoPlans: promos,
+    options,
+    anonymous: false,
+  });
+  assert.ok(fullMd.includes('004 台銀'));
+  assert.ok(fullMd.includes('823 將來銀行'));
+});
+
 

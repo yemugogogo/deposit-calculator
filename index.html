@@ -588,9 +588,18 @@
               納入可用活存、多筆已知用款日期與多個優利方案，自動推算最佳解約日與優利投入時機；條件與清單會自動快取於本機（或加密保險庫）。
             </p>
           </div>
-          <button id="btn-run-joint" type="button" class="btn btn-primary" style="padding: 8px 16px; font-size: 0.85rem;">
-            ⚡ 執行聯合排程試算
-          </button>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+            <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.78rem; cursor: pointer; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-alt);" title="將真實銀行代碼與名稱替換為「銀行 A / 銀行 B…」，方便貼給其他 AI 驗證演算法">
+              <input id="chk-joint-export-anon" type="checkbox" checked />
+              <span>匿名模式（隱藏銀行名稱）</span>
+            </label>
+            <button id="btn-download-joint-report" type="button" class="btn" style="padding: 8px 12px; font-size: 0.82rem;">
+              📥 下載驗證報告 (.md)
+            </button>
+            <button id="btn-run-joint" type="button" class="btn btn-primary" style="padding: 8px 16px; font-size: 0.85rem;">
+              ⚡ 執行聯合排程試算
+            </button>
+          </div>
         </div>
 
         <div class="grid-3" style="margin-bottom: 14px; align-items: end;">

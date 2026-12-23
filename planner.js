@@ -8,6 +8,7 @@ import {
   calculateDepositSummary,
   evaluateEarlyWithdrawal,
 } from './calculator.js';
+import { TAIWAN_BANKS, findBankByCode } from './banks.js';
 
 /**
  * 台灣銀行業國定假日／連假補假清單（2025–2028 年，不含一般週六日）
@@ -1714,3 +1715,313 @@ export function solveJointCashflowAndPromo(
     netGainVsBaseline,
   };
 }
+
+/**
+ * 匯出「資金與優利聯合排程」完整輸入與計算結果報告（Markdown），供使用者留存或交由其他 AI 驗證演算法正確性。
+ * @param {object} params
+ * @param {boolean} [params.anonymous=true] 是否啟用匿名模式（隱藏真實銀行代碼與名稱，改以 銀行 A / 銀行 B ... 呈現）
+ */
+export function buildJointVerificationReport({
+  deposits = [],
+  cashNeeds = [],
+  promoPlans = [],
+  options = {},
+  result = null,
+  anonymous = true,
+} = {}) {
+  const res = result || solveJointCashflowAndPromo(deposits, cashNeeds, promoPlans, options);
+  const best = res.best;
+
+  // 建立 1-to-1 銀行代碼匿名對照表
+  const bankAliasMap = new Map();
+  let aliasSeq = 0;
+  const nextAlias = () => {
+    let n = aliasSeq++;
+    let label = '';
+    do {
+      label = String.fromCharCode(65 + (n % 26)) + label;
+      n = Math.floor(n / 26) - 1;
+    } while (n >= 0);
+    return `銀行 ${label}`;
+  };
+  const registerBankCode = (code) => {
+    const c = String(code || '').trim();
+    if (!c || c === 'OTHER') return;
+    if (!bankAliasMap.has(c)) {
+      bankAliasMap.set(c, nextAlias());
+    }
+  };
+
+  for (const d of deposits) registerBankCode(d.bankCode);
+  for (const b of options.cashBuckets || []) registerBankCode(b.bankCode);
+  for (const p of promoPlans) registerBankCode(p.bankCode);
+  if (options.transit?.enabled) registerBankCode(options.transit.bankCode);
+  if (options.brokerage?.enabled) registerBankCode(options.brokerage.bankCode);
+  for (const key of Object.keys(options.designatedPairs || {})) {
+    const [f, t] = key.split('|');
+    registerBankCode(f);
+    registerBankCode(t);
+  }
+  for (const t of best.transfers || []) {
+    registerBankCode(t.fromBankCode);
+    registerBankCode(t.toBankCode);
+  }
+  for (const t of best.dcaTransfers || []) {
+    registerBankCode(t.fromBankCode);
+    registerBankCode(t.toBankCode);
+  }
+  for (const b of best.finalBankBalances || []) registerBankCode(b.bankCode);
+  for (const row of best.monthlyBankInterestSummary || []) registerBankCode(row.bankCode);
+
+  const fmtBank = (code) => {
+    const c = String(code || '').trim();
+    if (!c || c === 'OTHER') return '他行';
+    if (anonymous) {
+      registerBankCode(c);
+      return bankAliasMap.get(c);
+    }
+    const found = findBankByCode(c);
+    return found ? `${found.code} ${found.shortName}` : c;
+  };
+
+  // 建立文字匿名替換規則（將自由文字中的真實銀行代碼、全名、簡稱、特定別名取代為對應匿名標籤）
+  const genericAliases = new Set(['純網銀']);
+  const maskRules = [];
+  if (anonymous) {
+    for (const bank of TAIWAN_BANKS) {
+      const alias = () => {
+        registerBankCode(bank.code);
+        return bankAliasMap.get(bank.code);
+      };
+      const terms = [bank.name, bank.shortName, ...(bank.aliases || [])].filter(
+        (t) => t && !genericAliases.has(t)
+      );
+      for (const term of terms) {
+        maskRules.push({ term, getAlias: alias, isCode: false });
+      }
+      maskRules.push({ term: bank.code, getAlias: alias, isCode: true });
+    }
+    maskRules.sort((a, b) => b.term.length - a.term.length);
+  }
+
+  const maskText = (text) => {
+    let out = String(text ?? '');
+    if (!anonymous || !out) return out;
+    for (const rule of maskRules) {
+      const escaped = rule.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = rule.isCode ? new RegExp(`(?<!\\d)${escaped}(?!\\d)`, 'g') : new RegExp(escaped, 'gi');
+      if (re.test(out)) {
+        const rep = rule.getAlias();
+        out = out.replace(re, rep);
+      }
+    }
+    // 消除「銀行 A 銀行 A」重複相鄰標籤
+    for (const alias of bankAliasMap.values()) {
+      const esc = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(`${esc}\\s+${esc}`, 'g'), alias);
+    }
+    return out;
+  };
+
+  const fmtNum = (n) => Math.round(Number(n) || 0).toLocaleString('zh-TW');
+  const fmtTWD = (n) => `NT$ ${fmtNum(n)}`;
+  const typeLabels = {
+    [DEPOSIT_TYPES.COMPOUND_MATURITY]: '整存整付（月複利到期領息）',
+    [DEPOSIT_TYPES.MONTHLY_INTEREST]: '存本取息（單利按月領息）',
+    [DEPOSIT_TYPES.INSTALLMENT]: '零存整付',
+  };
+
+  const lines = [];
+  lines.push('# 資金與優利聯合排程 — AI 演算法驗證報告');
+  lines.push('');
+  lines.push(`- 匯出模式：${anonymous ? '匿名模式（已將所有真實銀行代碼與名稱替換為「銀行 A / 銀行 B…」）' : '完整模式（含真實銀行代碼與名稱）'}`);
+  lines.push(`- 排程基準日：\`${res.planStartDate}\``);
+  lines.push(`- 計算比較終點 (Horizon Date)：\`${best.horizonDate}\``);
+  lines.push('');
+
+  lines.push('## 一、使用者原始輸入資料（Input）');
+  lines.push('');
+  lines.push('### 1. 全域排程參數');
+  lines.push(`- 到期後 / 閒置資金再投資基準年率：\`${Number(options.reinvestRate ?? 1.6)}%\``);
+  lines.push(
+    `- 提前解約計息規則：\`${options.rateRule === 'original_80' ? 'original_80 (原約定利率 8 折)' : 'board_80 (實際存期牌告利率 8 折)'}\``
+  );
+  lines.push(`- 優先 0 手續費模式：\`${options.preferZeroFee !== false ? '啟用' : '關閉'}\``);
+  if (options.transit?.enabled) {
+    lines.push(
+      `- 轉運銀行（中轉行）：\`${fmtBank(options.transit.bankCode)}\`，每月免跨行手續費上限 \`${options.transit.freeTransfersPerMonth || 10}\` 次`
+    );
+  } else {
+    lines.push('- 轉運銀行（中轉行）：未啟用');
+  }
+  if (options.brokerage?.enabled) {
+    lines.push(
+      `- 證券戶定期定額：\`${fmtBank(options.brokerage.bankCode)}\`，每月扣款日 \`${options.brokerage.dcaDay || 25}\` 號`
+    );
+  } else {
+    lines.push('- 證券戶定期定額：未啟用');
+  }
+
+  const designatedKeys = Object.keys(options.designatedPairs || {}).filter((k) => options.designatedPairs[k]);
+  lines.push(
+    `- 已綁定約定轉帳路徑（單向）：${
+      designatedKeys.length > 0
+        ? designatedKeys
+            .map((k) => {
+              const [f, t] = k.split('|');
+              return `${fmtBank(f)} → ${fmtBank(t)}`;
+            })
+            .join('、')
+        : '無'
+    }`
+  );
+  lines.push('');
+
+  lines.push('### 2. 既有台幣定存清單');
+  if (deposits.length === 0) {
+    lines.push('（無既有定存）');
+  } else {
+    lines.push('| # | 名稱 | 銀行 | 本金 | 年利率 | 存期(月) | 計息方式 | 起息日 | 到期日 | 到期預估總利息 |');
+    lines.push('|---:|---|---|---:|---:|---:|---|---|---|---:|');
+    deposits.forEach((d, idx) => {
+      const s = calculateDepositSummary(d);
+      lines.push(
+        `| ${idx + 1} | ${maskText(d.name || d.id)} | ${fmtBank(d.bankCode)} | ${fmtTWD(s.principal)} | ${s.annualRate}% | ${s.termMonths} | ${typeLabels[s.type] || s.type} | ${s.startDate} | ${s.maturityDate} | ${fmtTWD(s.totalInterest)} |`
+      );
+    });
+  }
+  lines.push('');
+
+  lines.push('### 3. 初始可用活存資金');
+  const buckets = (options.cashBuckets || []).filter((b) => Number(b.amount) > 0);
+  if (buckets.length === 0) {
+    lines.push('（無初始活存）');
+  } else {
+    lines.push('| 銀行 | 可用活存金額 |');
+    lines.push('|---|---:|');
+    for (const b of buckets) {
+      lines.push(`| ${fmtBank(b.bankCode)} | ${fmtTWD(b.amount)} |`);
+    }
+  }
+  lines.push('');
+
+  lines.push('### 4. 已知未來用款需求');
+  if (cashNeeds.length === 0) {
+    lines.push('（無未來用款需求）');
+  } else {
+    lines.push('| 項目名稱 | 用款日期 | 金額 |');
+    lines.push('|---|---|---:|');
+    for (const n of cashNeeds) {
+      lines.push(`| ${maskText(n.name || '用款需求')} | ${n.date} | ${fmtTWD(n.amount)} |`);
+    }
+  }
+  lines.push('');
+
+  lines.push('### 5. 優利定存方案清單');
+  if (promoPlans.length === 0) {
+    lines.push('（無優利定存方案）');
+  } else {
+    lines.push('| 方案名稱 | 承作銀行 | 限新資金 | 開放起日 | 截止日 | 年利率 | 存期(月) | 最低起存額度 | 總金額上限 | 存入次數上限 |');
+    lines.push('|---|---|---:|---|---|---:|---:|---:|---:|---:|');
+    for (const p of promoPlans) {
+      lines.push(
+        `| ${maskText(p.name)} | ${fmtBank(p.bankCode)} | ${p.requireNewFunds !== false ? '是' : '否'} | ${p.startDate || res.planStartDate} | ${p.deadline} | ${p.rate}% | ${p.termMonths} | ${Number(p.minAmount) > 0 ? fmtTWD(p.minAmount) : '不限'} | ${Number(p.maxAmount) > 0 ? fmtTWD(p.maxAmount) : '不限'} | ${Number(p.maxDeposits) > 0 ? `${p.maxDeposits} 次` : '不限'} |`
+      );
+    }
+  }
+  lines.push('');
+
+  lines.push('## 二、演算法計算規則摘要（供驗證對照）');
+  lines.push('1. **定存計息**：整存整付採月複利 `Math.round(P * ((1 + r/12)^m - 1))`；存本取息採單利按月領息 `Math.round(P * r / 12)`。');
+  lines.push('2. **提前解約**：未滿 1 個月不計息；滿 1 個月以上依實際存期對應牌告利率（或原利率）8 折計息，存本取息扣回溢領利息。');
+  lines.push('3. **優利門檻與次數限制**：單次投入金額必須 `>= 最低起存額度 (minAmount)`，累計投入不可超過 `總金額上限 (maxAmount)`，投入次數不可超過 `存入次數上限 (maxDeposits)`；若僅剩最後 1 次存入機會且截止日前有已知入帳可湊足更大額度並帶來較高淨利，演算法會等待後一次存入。');
+  lines.push('4. **跨行手續費與營業日**：一般銀行每月享 1 次免手續費（超次 NT$ 15）；未約定轉帳須等 2 個台灣銀行營業日（跳過週六日與國定假日）；單月份僅純利息轉入時免綁約定且當日到帳。');
+  lines.push('');
+
+  lines.push('## 三、排程計算結果（Output）');
+  lines.push('');
+  const breakIds = Object.keys(best.breakMap || {});
+  lines.push('### 1. 總結指標');
+  lines.push(`- 現金流是否全部滿足（無資金缺口）：\`${best.feasible ? '是 (feasible)' : `否（最大缺口 ${fmtTWD(best.maxShortfall)}）`}\``);
+  lines.push(`- 建議提前解約定存筆數：\`${breakIds.length}\` 筆`);
+  lines.push(`- 優利方案投入筆數：\`${(best.promoEntries || []).length}\` 筆（總優利利息 \`${fmtTWD(best.totalPromoInterest)}\`）`);
+  lines.push(`- 跨行轉帳手續費總計：\`${fmtTWD(best.totalTransferFees)}\``);
+  lines.push(`- 期末銀行活存現金：\`${fmtTWD(best.finalBankCash)}\``);
+  lines.push(`- 累計轉入證券戶金額：\`${fmtTWD(best.totalBrokerageInvested)}\``);
+  lines.push(`- **期末總資產（活存 + 證券戶）**：\`${fmtTWD(best.finalCashWealth)}\``);
+  lines.push(`- 較基準方案淨多賺：\`${res.netGainVsBaseline >= 0 ? '+' : ''}${fmtTWD(res.netGainVsBaseline)}\``);
+  lines.push(
+    `- 對照基準：無優利不主動解約期末 \`${fmtTWD(res.baselineNoPromo.finalCashWealth)}\`（可行：${res.baselineNoPromo.feasible ? '是' : '否'}）／僅自然到期＋優利期末 \`${fmtTWD(res.baselineNaturalWithPromo.finalCashWealth)}\`（可行：${res.baselineNaturalWithPromo.feasible ? '是' : '否'}）`
+  );
+  lines.push('');
+
+  if (breakIds.length > 0) {
+    lines.push('### 2. 建議提前解約定存明細');
+    lines.push('| 定存名稱 | 銀行 | 建議解約日 | 本金 | 解約實領 | 利息損失 |');
+    lines.push('|---|---|---|---:|---:|---:|');
+    for (const id of breakIds) {
+      const dep = deposits.find((d) => d.id === id);
+      if (!dep) continue;
+      const bd = best.breakMap[id];
+      const ev = evaluateEarlyWithdrawal(dep, bd, { rateRule: options.rateRule || 'board_80' });
+      lines.push(
+        `| ${maskText(dep.name || dep.id)} | ${fmtBank(dep.bankCode)} | ${bd} | ${fmtTWD(dep.principal)} | ${fmtTWD(ev.totalPayout)} | ${fmtTWD(ev.interestLoss)} |`
+      );
+    }
+    lines.push('');
+  }
+
+  if ((best.promoEntries || []).length > 0) {
+    lines.push('### 3. 建議優利轉存明細');
+    lines.push('| 轉存發起日 | 實際起息日 | 方案名稱 | 承作銀行 | 投入金額 | 年利率 | 存期(月) | 預估利息 | 到期日 |');
+    lines.push('|---|---|---|---|---:|---:|---:|---:|---|');
+    for (const pe of best.promoEntries) {
+      lines.push(
+        `| ${pe.date} | ${pe.effectiveStartDate} | ${maskText(pe.promoName)} | ${fmtBank(pe.bankCode)} | ${fmtTWD(pe.amount)} | ${pe.rate}% | ${pe.termMonths} | ${fmtTWD(pe.interest)} | ${pe.maturityDate} |`
+      );
+    }
+    lines.push('');
+  }
+
+  if ((best.transfers || []).length > 0) {
+    lines.push('### 4. 跨行調度／轉運匯款動作');
+    lines.push('| 日期 | 轉出行 | 轉入行 | 金額 | 手續費 | 約定 / 到帳日 | 備註 |');
+    lines.push('|---|---|---|---:|---:|---|---|');
+    for (const t of best.transfers) {
+      const feeStr = t.isFree ? 'NT$ 0（免）' : 'NT$ 15';
+      const arrStr = t.noDesignatedNeeded
+        ? `免綁約定・當日(${t.arrivalDate})`
+        : t.isDesignated
+        ? `已約定・當日(${t.arrivalDate})`
+        : `未約定・2營業日(${t.arrivalDate})`;
+      lines.push(
+        `| ${t.date} | ${fmtBank(t.fromBankCode)} | ${fmtBank(t.toBankCode)} | ${fmtTWD(t.amount)} | ${feeStr} | ${arrStr} | ${maskText(t.note || t.promoName || '')} |`
+      );
+    }
+    lines.push('');
+  }
+
+  if ((best.finalBankBalances || []).length > 0) {
+    lines.push('### 5. 期末各銀行活存餘額分佈');
+    lines.push('| 銀行 | 期末活存餘額 |');
+    lines.push('|---|---:|');
+    for (const b of best.finalBankBalances) {
+      lines.push(`| ${fmtBank(b.bankCode)} | ${fmtTWD(b.amount)} |`);
+    }
+    lines.push('');
+  }
+
+  lines.push('### 6. 完整資金水位時間軸');
+  lines.push('| 日期 | 行動 / 事件 | 現金流變動 | 操作後現金池 | 說明 |');
+  lines.push('|---|---|---:|---:|---|');
+  for (const row of best.timeline || []) {
+    const deltaStr = row.delta > 0 ? `+${fmtTWD(row.delta)}` : row.delta < 0 ? `-${fmtTWD(Math.abs(row.delta))}` : 'NT$ 0';
+    lines.push(
+      `| ${row.date} | ${maskText(row.title)} | ${deltaStr} | ${fmtTWD(row.cashAfter)} | ${maskText(row.detail || '')} |`
+    );
+  }
+  lines.push('');
+
+  return lines.join('\n');
+}
+
